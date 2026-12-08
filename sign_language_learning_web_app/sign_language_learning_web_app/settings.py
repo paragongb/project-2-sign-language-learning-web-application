@@ -10,11 +10,7 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
-import os
 from pathlib import Path
-
-import dj_database_url
-from django.core.exceptions import ImproperlyConfigured
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -124,7 +120,6 @@ USE_TZ = True
 
 STATIC_URL = 'static/'
 STATICFILES_DIRS = [BASE_DIR / 'static']
-STATIC_ROOT = BASE_DIR / 'staticfiles'
 
 
 # Email
@@ -135,30 +130,3 @@ MAILERS = {
         'BACKEND': 'django.core.mail.backends.console.EmailBackend',
     },
 }
-
-if os.environ.get('DJANGO_ENV') == 'production':
-    DEBUG = False
-    # Serve collected assets immediately after SecurityMiddleware.
-    MIDDLEWARE.insert(1, 'whitenoise.middleware.WhiteNoiseMiddleware')
-    SECRET_KEY = os.environ['SECRET_KEY']
-    ALLOWED_HOSTS = [
-        host.strip()
-        for host in os.environ['DJANGO_ALLOWED_HOSTS'].split(',')
-        if host.strip()
-    ]
-    if not ALLOWED_HOSTS:
-        raise ImproperlyConfigured('DJANGO_ALLOWED_HOSTS must contain a hostname.')
-
-    database = dj_database_url.parse(os.environ['DATABASE_URL'])
-    if database['ENGINE'] != 'django.db.backends.postgresql':
-        raise ImproperlyConfigured('DATABASE_URL must point to PostgreSQL in production.')
-    database.setdefault('OPTIONS', {}).setdefault('sslmode', 'require')
-    DATABASES = {'default': database}
-
-    SESSION_COOKIE_SECURE = True
-    CSRF_COOKIE_SECURE = True
-    # The Handly Worker replaces both headers before sending requests to Django.
-    USE_X_FORWARDED_HOST = True
-    SECURE_PROXY_SSL_HEADER = ('HTTP_X_HANDLY_FORWARDED_PROTO', 'https')
-    SECURE_SSL_REDIRECT = True
-    SECURE_REDIRECT_EXEMPT = [r'^health$']
