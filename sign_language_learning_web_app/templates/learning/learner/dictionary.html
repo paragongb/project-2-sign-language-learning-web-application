@@ -1,0 +1,84 @@
+{% extends 'learning/base.html' %}
+{% load static %}
+{% block content %}
+<div class="page-shell dictionary-page">
+  <header class="page-heading dictionary-toolbar">
+    <div><h1>{{ title }}</h1><p>Look up an ASL word or phrase.</p></div>
+    <div class="dictionary-menu-bar">
+      <details class="dictionary-menu" name="dictionary-menu">
+        <summary class="button button--secondary button--small">Categories</summary>
+        <div class="dictionary-menu-panel">
+          {% for category in categories %}
+            <details class="dictionary-category" name="dictionary-category">
+              <summary>{{ category.name }}</summary>
+              <form class="dictionary-word-list" method="post" action="{% url 'learning:dictionary' %}">
+                {% csrf_token %}
+                {% for word in category.words.all %}
+                  <button class="button button--secondary button--small" type="submit" name="q" value="{{ word.term }}">{{ word.term }}</button>
+                {% empty %}<p>No words in this category.</p>{% endfor %}
+              </form>
+            </details>
+          {% empty %}<p>No categories available yet.</p>{% endfor %}
+        </div>
+      </details>
+      <details class="dictionary-menu" name="dictionary-menu">
+        <summary class="button button--secondary button--small">Recent searches</summary>
+        <div class="dictionary-menu-panel">
+          {% if recent_searches %}
+            <form class="dictionary-word-list" method="post" action="{% url 'learning:dictionary' %}">
+              {% csrf_token %}
+              {% for term in recent_searches %}
+                <button class="button button--secondary button--small" type="submit" name="q" value="{{ term }}">{{ term }}</button>
+              {% endfor %}
+            </form>
+          {% else %}<p>No recent searches yet.</p>{% endif %}
+        </div>
+      </details>
+    </div>
+  </header>
+  <section class="card card--accent capture-panel dictionary-workspace">
+    <form method="post" class="dictionary-search" role="search">
+      {% csrf_token %}
+      <div class="field">
+        <label for="dictionary-query">Word or phrase</label>
+        <input class="input" id="dictionary-query" type="search" name="q" value="{{ query }}" maxlength="{{ search_limit }}" placeholder="e.g. thank you" required>
+      </div>
+      <button class="button" type="submit">Search</button>
+    </form>
+    {% if lookup_error %}
+      <p class="dictionary-result" role="status">{{ lookup_error }}</p>
+    {% elif result %}
+      <section class="dictionary-result" aria-labelledby="dictionary-result-title">
+        <div class="dictionary-result-bar">
+          <h2 id="dictionary-result-title">{{ result.word }}</h2>
+          {% if video_widgets|length > 1 %}
+            <label class="dictionary-version">Video
+              <select class="select" id="dictionary-version">
+                {% for widget in video_widgets %}<option value="{{ forloop.counter0 }}">Version {{ forloop.counter }}</option>{% endfor %}
+              </select>
+            </label>
+          {% endif %}
+          <a class="text-link" href="{{ result.url }}" target="_blank" rel="noopener noreferrer">Full entry on SignASL</a>
+        </div>
+        {% if video_widgets %}
+          <iframe id="dictionary-player" title="{{ result.word }} sign video" class="dictionary-video"
+            allow="autoplay *; fullscreen *" allowfullscreen
+            sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
+            srcdoc="{{ video_widgets.0|force_escape }}"></iframe>
+          {% if video_widgets|length > 1 %}
+            {{ video_widgets|json_script:"dictionary-videos" }}
+          {% endif %}
+        {% else %}
+          <p>Open the SignASL entry to see its available videos.</p>
+        {% endif %}
+      </section>
+    {% elif query %}
+      <p class="dictionary-result" role="status">No SignASL entry found for “{{ query }}”.</p>
+    {% endif %}
+    {% if search_url and not result %}
+      <a class="text-link" href="{{ search_url }}" target="_blank" rel="noopener noreferrer">Search directly on SignASL</a>
+    {% endif %}
+  </section>
+</div>
+<script src="{% static 'learning/js/dictionary.js' %}" defer></script>
+{% endblock %}

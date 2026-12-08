@@ -1,0 +1,137 @@
+{% extends 'learning/base.html' %}
+{% block content %}
+<div class="page-shell">
+  <header class="page-heading">
+    <h1>{{ title }}</h1>
+    <div class="heading-actions">
+      <a class="button button--secondary" href="{% url 'learning:admin_appendix' %}#sign-form">Add a sign</a>
+      <a class="button" href="{% url 'learning:admin_curriculum' %}">Create a level</a>
+    </div>
+  </header>
+
+  <section class="grid grid--4 dashboard-stats" aria-label="Workspace totals">
+    <a class="card stat-card dashboard-stat" href="{% url 'learning:admin_accounts' %}?role=learner">
+      <h2>Learner accounts</h2>
+      <strong>{{ learner_counts.total }}</strong>
+      <p>{{ learner_counts.enabled }} enabled</p>
+    </a>
+    <a class="card stat-card dashboard-stat" href="{% url 'learning:admin_curriculum' %}">
+      <h2>Published levels</h2>
+      <strong>{{ level_counts.published }}</strong>
+      <p>{{ level_counts.drafts }} draft{{ level_counts.drafts|pluralize }}</p>
+    </a>
+    <a class="card stat-card dashboard-stat" href="{% url 'learning:admin_appendix' %}#sample-grid">
+      <h2>Hand sign samples</h2>
+      <strong>{{ sign_count }}</strong>
+      <p>View Appendix</p>
+    </a>
+    <a class="card stat-card dashboard-stat" href="{% url 'learning:admin_reports' %}">
+      <h2>Feedback submissions</h2>
+      <strong>{{ feedback_count }}</strong>
+      <p>View reports</p>
+    </a>
+  </section>
+
+  <section class="card card--accent capture-panel dashboard-activity" aria-labelledby="activity-chart-title">
+    <div class="dashboard-panel-heading">
+      <h2 id="activity-chart-title">Workspace activity</h2>
+      <p class="lesson-muted">Last 7 days</p>
+    </div>
+    {% if weekly_activity.has_activity %}
+      <ul class="activity-chart-key" aria-hidden="true">
+        {% for key, label in weekly_activity.labels %}
+          <li><span class="activity-swatch activity-{{ key }}"></span>{{ label }}</li>
+        {% endfor %}
+      </ul>
+      <div class="dashboard-activity-chart" aria-hidden="true">
+        <div class="activity-chart-ticks" data-scale="{{ weekly_activity.scale }}">
+          {% for tick in weekly_activity.ticks %}<span style="bottom: {{ tick.height }}%">{{ tick.value }}</span>{% endfor %}
+        </div>
+        <div class="activity-chart-bars">
+          {% for day in weekly_activity.days %}
+            <div class="activity-chart-day">
+              {% for bar in day.bars %}
+                {% if bar.count %}<span class="activity-bar activity-{{ bar.key }}" style="--bar-height: {{ bar.height }}%" title="{{ day.date|date:'M j' }} · {{ bar.label }}: {{ bar.count }}"></span>
+                {% else %}<span class="activity-bar"></span>{% endif %}
+              {% endfor %}
+            </div>
+          {% endfor %}
+        </div>
+        <div class="activity-chart-days">
+          {% for day in weekly_activity.days %}<time datetime="{{ day.date|date:'Y-m-d' }}">{{ day.date|date:'D' }}</time>{% endfor %}
+        </div>
+      </div>
+      <details class="activity-chart-data">
+        <summary>View daily counts</summary>
+        <div class="table-wrap">
+          <table class="data-table">
+            <caption>Workspace activity by day</caption>
+            <thead><tr><th scope="col">Date</th>{% for key, label in weekly_activity.labels %}<th scope="col">{{ label }}</th>{% endfor %}</tr></thead>
+            <tbody>
+              {% for day in weekly_activity.days %}
+                <tr><th scope="row">{{ day.date|date:'D, M j' }}</th>{% for bar in day.bars %}<td>{{ bar.count }}</td>{% endfor %}</tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    {% else %}
+      <p class="activity-chart-empty">No learner registrations, sign uploads, or feedback in the last 7 days.</p>
+    {% endif %}
+  </section>
+
+  <div class="grid grid--2 dashboard-details">
+    <section class="card capture-panel">
+      <h2>Curriculum</h2>
+      <h3>Drafts</h3>
+      <ul class="curriculum-list">
+        {% for level in recent_drafts %}
+          <li><strong>{{ level.title }}</strong><a class="text-link" href="{% url 'learning:edit_level' level.pk %}">Edit draft</a></li>
+        {% empty %}<li>No draft levels.</li>{% endfor %}
+      </ul>
+      <h3>Recently published</h3>
+      <ul class="curriculum-list">
+        {% for level in recent_published %}
+          <li>
+            <div><strong>{{ level.title }}</strong><small><time datetime="{{ level.published_at|date:'c' }}">{{ level.published_at|date:'M j, Y' }}</time></small></div>
+            <a class="text-link" href="{% url 'learning:play_level' level.pk %}">Preview lesson</a>
+          </li>
+        {% empty %}<li>No levels have been published yet.</li>{% endfor %}
+      </ul>
+    </section>
+
+    <section class="card capture-panel">
+      <div class="dashboard-panel-heading">
+        <h2>Recent feedback</h2>
+        <a class="text-link" href="{% url 'learning:admin_reports' %}">View reports</a>
+      </div>
+      <ul class="curriculum-list dashboard-feedback">
+        {% for entry in recent_feedback %}
+          <li>
+            <div>
+              <a class="text-link" href="{% url 'learning:admin_reports' %}#feedback-{{ entry.pk }}">{% if entry.author %}{{ entry.author.get_username }}{% else %}Deleted account{% endif %}</a>
+              <small><time datetime="{{ entry.created_at|date:'c' }}">{{ entry.created_at|date:'M j, Y · g:i a' }}</time></small>
+              <p>{{ entry.message|truncatechars:160 }}</p>
+            </div>
+          </li>
+        {% empty %}<li>No feedback has been submitted yet.</li>{% endfor %}
+      </ul>
+    </section>
+
+    <section class="card capture-panel">
+      <div class="dashboard-panel-heading">
+        <h2>Recently added signs</h2>
+        <a class="text-link" href="{% url 'learning:admin_appendix' %}#sample-grid">View Appendix</a>
+      </div>
+      <ul class="curriculum-list">
+        {% for sample in recent_signs %}
+          <li>
+            <strong>{{ sample.label }}</strong>
+            <small><time datetime="{{ sample.created_at|date:'c' }}">{{ sample.created_at|date:'M j, Y' }}</time></small>
+          </li>
+        {% empty %}<li>No hand sign pictures have been saved yet.</li>{% endfor %}
+      </ul>
+    </section>
+  </div>
+</div>
+{% endblock %}

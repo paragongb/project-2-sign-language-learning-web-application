@@ -1,0 +1,81 @@
+{% extends 'learning/base.html' %}
+{% load static %}
+{% block content %}
+<div class="page-shell lesson-play">
+  <a class="text-link learner-back" href="{% url 'learning:lessons' %}">All lessons</a>
+  <header class="page-heading"><h1>{{ level.title }}</h1></header>
+  {% if complete %}
+    <section class="card card--accent capture-panel learner-complete">
+      <h2>Level complete</h2>
+      <p>You finished all {{ total }} activities.</p>
+      <div class="lesson-actions">
+        <a class="button" href="{% url 'learning:lessons' %}">Back to Lessons</a>
+        <form method="post">{% csrf_token %}<button class="button button--secondary" name="action" value="restart">Play again</button></form>
+      </div>
+    </section>
+  {% else %}
+    <div class="lesson-progress">
+      <label for="level-progress">Activity {{ step }} of {{ total }}</label>
+      <progress id="level-progress" value="{{ activity.position|add:'-1' }}" max="{{ total }}"></progress>
+    </div>
+    <section class="card card--accent capture-panel">
+      <form id="lesson-activity" data-kind="{{ activity.kind }}" data-activity="{{ activity.pk }}">
+        {% csrf_token %}
+        <h2>{{ activity.get_kind_display }}</h2>
+        {% if activity.kind == 'imitate' %}
+          <figure class="imitation-reference">
+            <img class="lesson-reference" src="{% url 'learning:hand_sign_image' reference.sample_id %}" alt="{{ reference.sample.label }} sign">
+            <figcaption><h3>{{ reference.sample.label }}</h3><p>{{ activity.prompt|linebreaksbr }}</p></figcaption>
+          </figure>
+          <p>Copy the pose and hold it for 3 seconds.</p>
+          <progress id="imitation-timer" max="3" value="0" aria-label="Practice time elapsed"></progress>
+        {% elif activity.kind == 'sign' %}
+          <p>Show this sign to your camera and hold the pose while you check it.</p>
+          <p class="sign-prompt">{{ reference.sample.label }}</p>
+          {% if activity.prompt %}<p>{{ activity.prompt }}</p>{% endif %}
+          <video class="lesson-camera" id="practice-camera" autoplay muted playsinline hidden></video>
+          <div class="lesson-actions"><button class="button button--secondary" id="open-practice-camera" type="button">Open camera</button><button class="button button--secondary" id="close-practice-camera" type="button" hidden>Close camera</button></div>
+        {% elif activity.kind == 'match' %}
+          <p>Choose a word, then tap the picture that matches it.</p>
+          {% if activity.prompt %}<p>{{ activity.prompt }}</p>{% endif %}
+          <div class="match-board">
+            <canvas id="match-lines" aria-hidden="true"></canvas>
+            <div class="match-column">
+              {% for word in words %}
+                <button type="button" class="lesson-choice match-word" data-word="{{ word.pk }}" aria-pressed="false">{{ word.sample.label }}</button>
+              {% endfor %}
+            </div>
+            <div class="match-column">
+              {% for picture in options %}
+                <button type="button" class="lesson-choice match-picture" data-picture="{{ picture.pk }}" aria-pressed="false"><img src="{% url 'learning:hand_sign_image' picture.sample_id %}" alt="Sign picture {{ forloop.counter }}"></button>
+              {% endfor %}
+            </div>
+          </div>
+        {% elif activity.kind == 'sentence' %}
+          <p>Tap the pictures in order to build this phrase. Tap a selected picture to put it back.</p>
+          <p class="sign-prompt">{{ activity.prompt }}</p>
+          <div id="sentence-order" class="lesson-choices sentence-order" aria-label="Your sentence"></div>
+        {% else %}
+          <p>Which picture shows the same sign as this reference?</p>
+          {% if activity.prompt %}<p>{{ activity.prompt }}</p>{% endif %}
+          <img class="lesson-reference" src="{% url 'learning:hand_sign_image' reference.sample_id %}" alt="Reference sign picture">
+        {% endif %}
+        {% if activity.kind == 'sentence' or activity.kind == 'variation' %}
+          <div id="picture-choices" class="lesson-choices" aria-label="Sign picture choices">
+            {% for picture in options %}
+              <button type="button" class="lesson-choice" data-picture="{{ picture.pk }}" aria-pressed="false"><img src="{% url 'learning:hand_sign_image' picture.sample_id %}" alt="Sign picture {{ forloop.counter }}"></button>
+            {% endfor %}
+          </div>
+        {% endif %}
+        <p id="activity-feedback" role="status" aria-live="polite"></p>
+        <div class="lesson-actions">
+          <button id="check-activity" class="button" type="submit" disabled>{% if activity.kind == 'imitate' %}Start practice{% else %}Check answer{% endif %}</button>
+          <a id="next-activity" class="button" href="{% url 'learning:play_level' level.pk %}" hidden>{% if step == total %}See results{% else %}Next activity{% endif %}</a>
+        </div>
+      </form>
+      <noscript><p>Enable JavaScript to play this level.</p></noscript>
+    </section>
+    <script type="module" src="{% static 'learning/js/play-level.js' %}"></script>
+  {% endif %}
+</div>
+{% endblock %}

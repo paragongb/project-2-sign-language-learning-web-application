@@ -1,0 +1,17 @@
+*
+!manage.py
+!requirements.txt
+!sign_language_learning_web_app/
+!sign_language_learning_web_app/**
+!learning/
+!learning/**
+!static/
+!static/**
+!templates/
+!templates/**
+
+**/__pycache__/
+**/*.py[cod]
+**/*.sqlite3*
+**/.env*
+**/.dev.vars*

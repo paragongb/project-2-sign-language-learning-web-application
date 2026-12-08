@@ -1,0 +1,21 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    html, body { height: 100%; }
+    html { color-scheme: light; }
+    html[data-theme="dark"] { color-scheme: dark; }
+    body, blockquote { margin: 0; }
+  </style>
+  <script defer src="{% static 'learning/js/signasl-player.js' %}"></script>
+</head>
+<body>
+  <blockquote class="signasldata-embed" data-vidref="{{ reference }}" data-wordhint="{{ result.slug }}">
+    <a href="{{ result.url }}" target="_blank" rel="noopener noreferrer">Watch on SignASL</a>
+  </blockquote>
+  <script async src="https://embed.signasl.org/widgets.js"></script>
+</body>
+</html>

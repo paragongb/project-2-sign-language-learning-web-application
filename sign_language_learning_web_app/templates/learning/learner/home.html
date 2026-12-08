@@ -1,0 +1,59 @@
+{% extends 'learning/base.html' %}
+{% load static %}
+{% block content %}
+<div class="page-shell learner-home">
+  <section class="welcome-layout" aria-labelledby="home-welcome-title">
+    <div class="welcome-copy">
+      <p class="learner-eyebrow">Learn sign language</p>
+      <h1 id="home-welcome-title">Talk with <span>your hands.</span></h1>
+      <p>Learn signs in short lessons, look up unfamiliar words, and practice with your camera.</p>
+      <a class="button" href="{% url 'learning:lessons' %}">Start learning <span aria-hidden="true">↗</span></a>
+    </div>
+    <div class="welcome-visual">
+      <img class="welcome-portrait" src="{% static 'learning/images/handly-editorial-portrait.webp' %}" width="1122" height="1402" alt="A woman in a red jacket smiling and raising an open hand in greeting." fetchpriority="high">
+      <details class="field-study" data-scene-disclosure>
+        <summary>Explore the hand in 3D <span class="study-indicator" aria-hidden="true"></span></summary>
+        <figure class="hand-studio" data-learner-scene="hand">
+          <div class="hand-stage" data-scene-stage>
+            <canvas class="hand-fallback" width="500" height="460" aria-hidden="true"></canvas>
+            <canvas data-scene-canvas aria-hidden="true" hidden></canvas>
+          </div>
+          <figcaption class="hand-studio-caption">
+            <small data-scene-hint hidden>Drag or use the buttons to rotate.</small>
+            <div class="hand-studio-controls" data-scene-controls hidden>
+              <div class="hand-modes" role="group" aria-label="Hand view">
+                <button type="button" data-hand-mode="solid" aria-pressed="true">Hand</button>
+                <button type="button" data-hand-mode="landmarks" aria-pressed="false">Landmarks</button>
+              </div>
+              <div class="hand-rotation" role="group" aria-label="Rotate the hand">
+                <button type="button" data-hand-turn="-1" aria-label="Rotate left">←</button>
+                <button type="button" data-hand-turn="1" aria-label="Rotate right">→</button>
+                <button type="button" data-hand-reset aria-label="Reset rotation">↺</button>
+              </div>
+            </div>
+          </figcaption>
+        </figure>
+      </details>
+    </div>
+  </section>
+
+  <nav class="home-tools" aria-label="Learning tools">
+    <a class="home-tool" href="{% url 'learning:lessons' %}">
+      <span class="home-tool-mark" aria-hidden="true">▤</span>
+      <div><strong>Lessons</strong><span>Follow a guided practice.</span></div>
+      <span class="tool-arrow" aria-hidden="true">↗</span>
+    </a>
+    <a class="home-tool" href="{% url 'learning:dictionary' %}">
+      <span class="home-tool-mark" aria-hidden="true">Aa</span>
+      <div><strong>Dictionary</strong><span>Look up an ASL word.</span></div>
+      <span class="tool-arrow" aria-hidden="true">↗</span>
+    </a>
+    <a class="home-tool" href="{% url 'learning:translator' %}">
+      <span class="home-tool-mark" aria-hidden="true">⇄</span>
+      <div><strong>Translator</strong><span>Try text or camera input.</span></div>
+      <span class="tool-arrow" aria-hidden="true">↗</span>
+    </a>
+  </nav>
+</div>
+<script type="module" src="{% static 'learning/js/learner-scenes.js' %}"></script>
+{% endblock %}

@@ -1,0 +1,31 @@
+{% extends 'learning/base.html' %}
+{% block content %}
+<div class="page-shell learner-account">
+  <header class="page-heading">
+    <div><h1>{{ title }}</h1><p>View your profile or send feedback to the Handly team.</p></div>
+  </header>
+  <div class="learner-account-grid">
+  <section class="card account-panel">
+    <h2>Profile</h2>
+    <dl class="profile-details">
+      <dt>Username</dt><dd>{{ user.get_username }}</dd>
+      <dt>Email</dt><dd>{{ user.email|default:"No email provided" }}</dd>
+      <dt>Account type</dt><dd>{% if user.is_staff %}Administrator{% else %}Learner{% endif %}</dd>
+    </dl>
+    <form method="post" action="{% url 'learning:logout' %}">
+      {% csrf_token %}
+      <button class="button button--secondary" type="submit">Sign out</button>
+    </form>
+  </section>
+  <section class="card card--accent account-panel feedback-panel" id="feedback">
+    <h2>Send feedback</h2>
+    {% for message in messages %}<p class="account-notice" role="status">{{ message }}</p>{% endfor %}
+    <form method="post" action="{% url 'learning:account' %}#feedback" class="account-form">
+      {% csrf_token %}
+      {{ feedback_form.as_div }}
+      <button class="button" type="submit">Send feedback</button>
+    </form>
+  </section>
+  </div>
+</div>
+{% endblock %}

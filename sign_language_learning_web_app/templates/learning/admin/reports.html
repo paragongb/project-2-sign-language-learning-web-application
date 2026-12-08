@@ -1,0 +1,25 @@
+{% extends 'learning/base.html' %}
+{% block content %}
+<div class="page-shell">
+  <header class="page-heading"><h1>{{ title }}</h1></header>
+  <section class="card card--accent capture-panel">
+    <h2>Learner feedback</h2>
+    {% for entry in feedback_page %}
+      <article class="feedback-entry" id="feedback-{{ entry.pk }}">
+        <h3>{% if entry.author %}{{ entry.author.get_username }}{% else %}Deleted account{% endif %}</h3>
+        <time datetime="{{ entry.created_at|date:'c' }}">{{ entry.created_at|date:'M j, Y · g:i a' }}</time>
+        <p>{{ entry.message }}</p>
+      </article>
+    {% empty %}
+      <p>No feedback has been submitted yet.</p>
+    {% endfor %}
+    {% if feedback_page.has_other_pages %}
+      <nav class="lesson-actions" aria-label="Feedback pages">
+        {% if feedback_page.has_previous %}<a class="button button--secondary button--small" href="?page={{ feedback_page.previous_page_number }}">Previous</a>{% endif %}
+        <span>Page {{ feedback_page.number }} of {{ feedback_page.paginator.num_pages }}</span>
+        {% if feedback_page.has_next %}<a class="button button--secondary button--small" href="?page={{ feedback_page.next_page_number }}">Next</a>{% endif %}
+      </nav>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

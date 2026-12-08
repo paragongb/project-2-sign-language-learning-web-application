@@ -1,0 +1,52 @@
+{% extends 'learning/base.html' %}
+{% load static %}
+{% block content %}
+<div class="page-shell translation-page" id="translation-app"
+     data-text-url="{% url 'learning:text_to_sign' %}" data-camera-url="{% url 'learning:sign_to_text' %}">
+  <header class="page-heading">
+    <div><h1>Translator</h1><p>Type a phrase to see its signs, or use your camera to turn a pose into text.</p></div>
+  </header>
+  <form hidden>{% csrf_token %}</form>
+  <div class="translation-modes" role="group" aria-label="Translation direction">
+    <button class="translation-mode" type="button" data-mode="text" aria-controls="text-translation" aria-pressed="true">Text to sign</button>
+    <button class="translation-mode" type="button" data-mode="camera" aria-controls="camera-translation" aria-pressed="false">Sign to text</button>
+  </div>
+
+  {% if not has_samples %}<p class="translation-notice">No signs are available yet. Add sign pictures in the admin Appendix to start translating.</p>{% endif %}
+
+  <div class="translation-panels" id="text-translation">
+    <section class="card translation-panel">
+      <div class="translation-heading"><label for="translation-input">Your text</label><button class="button button--secondary button--small" id="clear-text" type="button" disabled>Clear</button></div>
+      <textarea class="input translation-textarea" id="translation-input" maxlength="{{ text_limit }}" placeholder="Enter a word or phrase"></textarea>
+      <small class="translation-count" id="translation-count">0 / {{ text_limit }}</small>
+    </section>
+    <section class="card translation-panel">
+      <div class="translation-heading"><h2>Sign pictures</h2></div>
+      <p id="text-translation-status" role="status">Matching pictures appear as you type.</p>
+      <ol id="sign-pictures" class="translation-pictures" aria-label="Sign sequence"></ol>
+    </section>
+  </div>
+
+  <div class="translation-panels" id="camera-translation" hidden>
+    <section class="card translation-panel">
+      <div class="translation-heading"><h2>Camera</h2></div>
+      <div class="translation-camera">
+        <video id="translation-camera" aria-label="Your camera preview" autoplay muted playsinline hidden></video>
+        <p id="camera-placeholder">Open your camera to start.</p>
+      </div>
+      <div class="translation-actions">
+        <button class="button" id="start-translation-camera" type="button" {% if not has_samples %}disabled{% endif %}>Open camera</button>
+        <button class="button button--secondary" id="stop-translation-camera" type="button" hidden>Close camera</button>
+      </div>
+      <p class="translation-hint">Hold each sign briefly with your hands in view. Only still hand poses can be recognized.</p>
+    </section>
+    <section class="card translation-panel">
+      <div class="translation-heading"><h2>Recognized text</h2><button class="button button--secondary button--small" id="clear-transcript" type="button" disabled>Clear</button></div>
+      <p id="camera-translation-status" role="status">Waiting for the camera.</p>
+      <p class="translation-transcript" id="translation-transcript" aria-label="Recognized signs">Your signs will appear here.</p>
+    </section>
+  </div>
+  <noscript><p>Enable JavaScript to use the translator.</p></noscript>
+</div>
+<script type="module" src="{% static 'learning/js/translator.js' %}"></script>
+{% endblock %}

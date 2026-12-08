@@ -1,0 +1,30 @@
+{% extends 'learning/base.html' %}
+{% load static %}
+{% block content %}
+<div class="page-shell learner-lessons">
+  <header class="page-heading">
+    <div><h1>Lessons</h1><p>Watch, imitate, and practice one activity at a time.</p></div>
+    <div class="lesson-ornament" data-learner-scene="lessons" data-scene-stage aria-hidden="true">
+      <div class="lesson-ornament-fallback"><i></i><i></i><i></i></div>
+      <canvas data-scene-canvas hidden></canvas>
+    </div>
+  </header>
+  <div class="lesson-levels">
+    {% for level in levels %}
+      <article class="card card--accent learner-level">
+        <div class="learner-level-meta"><span>Level {{ forloop.counter }}</span>{% if level.pk in completed %}<span class="learner-done">Completed</span>{% else %}<span>{{ level.activity_count }} activit{{ level.activity_count|pluralize:"y,ies" }}</span>{% endif %}</div>
+        <h2>{{ level.title }}</h2>
+        {% if level.description %}<p>{{ level.description }}</p>{% endif %}
+        <a class="button button--secondary" href="{% url 'learning:play_level' level.pk %}">{% if level.pk in completed %}Review level{% else %}Open level{% endif %}</a>
+      </article>
+    {% empty %}
+      <section class="card learner-empty">
+        <h2>No levels have been published yet.</h2>
+        <p>Look up your first sign while you wait for lessons.</p>
+        <a class="button button--secondary" href="{% url 'learning:dictionary' %}">Browse the dictionary</a>
+      </section>
+    {% endfor %}
+  </div>
+</div>
+<script type="module" src="{% static 'learning/js/learner-scenes.js' %}"></script>
+{% endblock %}
