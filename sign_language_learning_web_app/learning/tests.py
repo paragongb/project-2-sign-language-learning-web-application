@@ -15,7 +15,7 @@ from django.urls import resolve, reverse
 from django.utils import timezone
 
 from .middleware import ADMIN_SESSION_COOKIE
-from .models import HandSignSample, LearnerFeedback, LessonActivity, LessonLevel
+from .models import HandSignSample, LearnerFeedback, LearnerLevelProgress, LearnerReviewItem, LessonActivity, LessonLevel
 
 
 def force_staff_login(client, user):
@@ -223,6 +223,139 @@ class CurriculumTests(TestCase):
         self.assertEqual(self.client.post(play_url, {"activity": activity.pk, "answer": "false"}).json(), {"correct": False})
         self.assertEqual(self.client.post(play_url, {"activity": activity.pk, "answer": "true"}).json(), {"correct": True})
         self.assertContains(self.client.get(play_url), "Level complete")
+
+    def test_staff_can_delete_levels_and_keep_appendix_samples(self):
+        level = LessonLevel.objects.create(title="Greetings", published_at=timezone.now())
+        draft = LessonLevel.objects.create(title="Draft lesson")
+        activity = level.activities.create(kind=LessonActivity.Kind.SIGN, position=1)
+        activity.pictures.create(sample=self.first, position=1)
+        draft.activities.create(kind=LessonActivity.Kind.SIGN, position=1).pictures.create(
+            sample=self.first, position=1,
+        )
+        learner = get_user_model().objects.create_user("level-delete-learner")
+        LearnerLevelProgress.objects.create(learner=learner, level=level, position=1)
+        LearnerReviewItem.objects.create(learner=learner, activity=activity, due_at=timezone.now())
+
+        curriculum_url = reverse("learning:admin_curriculum")
+        play_url = reverse("learning:play_level", args=[level.pk])
+        delete_url = reverse("learning:delete_level", args=[level.pk])
+        delete_draft_url = reverse("learning:delete_level", args=[draft.pk])
+
+        learner_client = Client()
+        learner_client.force_login(learner)
+        self.assertRedirects(
+            learner_client.post(delete_url),
+            reverse("learning:admin_login") + "?next=" + delete_url,
+            fetch_redirect_response=False,
+        )
+
+        staff_client = Client(enforce_csrf_checks=True)
+        force_staff_login(staff_client, get_user_model().objects.get(username="curriculum-staff"))
+        response = staff_client.get(curriculum_url)
+        self.assertContains(response, f'action="{delete_url}"')
+        self.assertContains(response, f'action="{delete_draft_url}"')
+        self.assertEqual(staff_client.get(delete_url).status_code, 405)
+        self.assertEqual(staff_client.post(delete_url).status_code, 403)
+        self.assertTrue(LessonLevel.objects.filter(pk=level.pk).exists())
+
+        headers = {"X-CSRFToken": str(response.context["csrf_token"])}
+        self.assertRedirects(staff_client.post(delete_url, headers=headers), curriculum_url)
+        self.assertFalse(LessonLevel.objects.filter(pk=level.pk).exists())
+        self.assertFalse(LessonActivity.objects.filter(pk=activity.pk).exists())
+        self.assertFalse(LearnerLevelProgress.objects.filter(level=level).exists())
+        self.assertFalse(LearnerReviewItem.objects.filter(activity=activity).exists())
+        self.assertTrue(draft.activities.filter(pictures__sample=self.first).exists())
+        self.assertEqual(learner_client.get(play_url).status_code, 404)
+        self.assertRedirects(staff_client.post(delete_draft_url, headers=headers), curriculum_url)
+        self.assertFalse(LessonLevel.objects.filter(pk=draft.pk).exists())
+        self.assertTrue(HandSignSample.objects.filter(pk=self.first.pk).exists())
+
+
+class LearnerProgressTests(TestCase):
+    def setUp(self):
+        users = get_user_model()
+        self.learner = users.objects.create_user("practice-learner")
+        self.other = users.objects.create_user("other-learner")
+        self.level = LessonLevel.objects.create(title="Greetings", published_at=timezone.now())
+        samples = [
+            HandSignSample.objects.create(label=label, landmarks={})
+            for label in ("Hello", "Friend")
+        ]
+        self.first, self.second = [
+            self.level.activities.create(kind=LessonActivity.Kind.MATCH, position=position)
+            for position in (1, 2)
+        ]
+        for activity in (self.first, self.second):
+            for position, sample in enumerate(samples, 1):
+                activity.pictures.create(sample=sample, position=position)
+        self.play_url = reverse("learning:play_level", args=[self.level.pk])
+        self.lessons_url = reverse("learning:lessons")
+        self.client.force_login(self.learner)
+
+    def answer(self, activity, *, correct=True, url=None, client=None):
+        pairs = {str(pk): pk for pk in activity.pictures.values_list("pk", flat=True)} if correct else {}
+        return (client or self.client).post(url or self.play_url, {"activity": activity.pk, "answer": json.dumps(pairs)})
+
+    def test_progress_is_saved_across_sessions_for_the_same_learner(self):
+        self.assertEqual(self.answer(self.first).json(), {"correct": True})
+        self.assertEqual(self.answer(self.first).status_code, 409)
+        self.assertContains(self.client.get(reverse("learning:home")), "Continue lesson")
+
+        another_browser = Client()
+        another_browser.force_login(self.learner)
+        self.assertEqual(another_browser.get(self.play_url).context["activity"], self.second)
+        another_browser.force_login(self.other)
+        self.assertEqual(another_browser.get(self.play_url).context["activity"], self.first)
+        self.assertNotContains(another_browser.get(reverse("learning:home")), "Continue lesson")
+
+        self.assertEqual(self.answer(self.second).json(), {"correct": True})
+        self.assertContains(self.client.get(self.lessons_url), "Completed")
+        progress = LearnerLevelProgress.objects.get(learner=self.learner, level=self.level)
+        self.assertIsNotNone(progress.completed_at)
+        self.assertRedirects(self.client.post(self.play_url, {"action": "restart"}), self.play_url)
+        progress.refresh_from_db()
+        self.assertEqual(progress.position, 0)
+        self.assertIsNotNone(progress.completed_at)
+
+    def test_missed_activity_is_private_and_review_does_not_advance_lesson(self):
+        for _ in range(2):
+            self.assertEqual(self.answer(self.first, correct=False).json(), {"correct": False})
+        item = LearnerReviewItem.objects.get(learner=self.learner, activity=self.first)
+        url = reverse("learning:review_activity", args=[item.pk])
+        self.assertContains(self.client.get(self.lessons_url), "1 activity ready to review.")
+        self.assertContains(self.client.get(url), "Back to review queue")
+        self.assertEqual(Client().get(url).status_code, 302)
+        another_learner = Client()
+        another_learner.force_login(self.other)
+        self.assertEqual(another_learner.get(url).status_code, 404)
+        self.assertEqual(self.answer(self.first, url=url, client=another_learner).status_code, 404)
+        self.assertEqual(self.answer(self.first, url=url, correct=False).json(), {"correct": False})
+        self.assertEqual(self.answer(self.first, url=url).json(), {"correct": True})
+        self.assertEqual(self.answer(self.first, url=url).status_code, 409)
+        self.assertContains(self.client.get(self.lessons_url), "You're caught up")
+        self.assertEqual(self.client.get(self.play_url).context["activity"], self.first)
+
+    def test_completed_lesson_schedules_refreshers_for_the_next_day(self):
+        now = timezone.now()
+        self.answer(self.first)
+        self.answer(self.second)
+        dates = LearnerReviewItem.objects.filter(learner=self.learner).values_list("due_at", flat=True)
+        self.assertEqual(len(dates), 2)
+        self.assertTrue(all(date >= now + timedelta(days=1) for date in dates))
+        self.assertContains(self.client.get(self.lessons_url), "You're caught up")
+        with patch("learning.curriculum.timezone.now", return_value=now + timedelta(days=2)):
+            self.assertContains(self.client.get(self.lessons_url), "2 activities ready to review.")
+
+    def test_existing_session_progress_moves_to_account_without_overwriting_saved_progress(self):
+        session = self.client.session
+        session[f"lesson_position_{self.level.pk}"] = 1
+        session.save()
+        self.assertEqual(self.client.get(self.play_url).context["activity"], self.second)
+        self.assertNotIn(f"lesson_position_{self.level.pk}", self.client.session)
+        session = self.client.session
+        session[f"lesson_position_{self.level.pk}"] = 0
+        session.save()
+        self.assertEqual(self.client.get(self.play_url).context["activity"], self.second)
 
 
 class TranslatorTests(TestCase):

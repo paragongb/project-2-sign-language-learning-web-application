@@ -16,6 +16,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
 from .models import HandSignSample, LearnerFeedback, LessonLevel
+from .progress import resume_level
 
 
 LEARNER_PAGES = {
@@ -31,6 +32,8 @@ ADMIN_PAGES = {
 
 def learner_page(request, page):
     context = {**LEARNER_PAGES[page], "active_page": page, "portal": "learner"}
+    if page == "home":
+        context["resume_level_id"] = resume_level(request)
     return render(request, f"learning/learner/{page}.html", context)
 
 

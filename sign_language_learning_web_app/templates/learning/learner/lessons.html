@@ -9,13 +9,33 @@
       <canvas data-scene-canvas hidden></canvas>
     </div>
   </header>
+  {% if user.is_authenticated %}
+    <section class="card card--accent capture-panel learner-review" id="review" aria-labelledby="review-title">
+      <h2 id="review-title">Review queue</h2>
+      {% if review_queue %}
+        <p>{{ review_count }} activit{{ review_count|pluralize:"y,ies" }} ready to review.</p>
+        <ul class="curriculum-list">
+          {% for item in review_queue %}
+            <li>
+              <div><strong>{{ item.activity.get_kind_display }}</strong><small>{{ item.activity.level.title }}</small></div>
+              <a class="button button--secondary button--small" href="{% url 'learning:review_activity' item.pk %}" aria-label="Review {{ item.activity.get_kind_display }} from {{ item.activity.level.title }}">Review</a>
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p>You're caught up. Activities you miss and refreshers from completed levels will appear here when they're due.</p>
+      {% endif %}
+    </section>
+  {% elif levels %}
+    <p><a class="text-link" href="{% url 'learning:login' %}?next={% url 'learning:lessons' %}">Sign in</a> to save your progress and get a personal review queue.</p>
+  {% endif %}
   <div class="lesson-levels">
     {% for level in levels %}
       <article class="card card--accent learner-level">
         <div class="learner-level-meta"><span>Level {{ forloop.counter }}</span>{% if level.pk in completed %}<span class="learner-done">Completed</span>{% else %}<span>{{ level.activity_count }} activit{{ level.activity_count|pluralize:"y,ies" }}</span>{% endif %}</div>
         <h2>{{ level.title }}</h2>
         {% if level.description %}<p>{{ level.description }}</p>{% endif %}
-        <a class="button button--secondary" href="{% url 'learning:play_level' level.pk %}">{% if level.pk in completed %}Review level{% else %}Open level{% endif %}</a>
+        <a class="button button--secondary" href="{% url 'learning:play_level' level.pk %}">{% if level.pk in completed %}Review level{% elif level.pk in started %}Continue level{% else %}Open level{% endif %}</a>
       </article>
     {% empty %}
       <section class="card learner-empty">

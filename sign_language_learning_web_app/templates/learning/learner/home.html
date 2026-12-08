@@ -7,7 +7,11 @@
       <p class="learner-eyebrow">Learn sign language</p>
       <h1 id="home-welcome-title">Talk with <span>your hands.</span></h1>
       <p>Learn signs in short lessons, look up unfamiliar words, and practice with your camera.</p>
-      <a class="button" href="{% url 'learning:lessons' %}">Start learning <span aria-hidden="true">↗</span></a>
+      {% if resume_level_id %}
+        <a class="button" href="{% url 'learning:play_level' resume_level_id %}">Continue lesson <span aria-hidden="true">↗</span></a>
+      {% else %}
+        <a class="button" href="{% url 'learning:lessons' %}">Start learning <span aria-hidden="true">↗</span></a>
+      {% endif %}
     </div>
     <div class="welcome-visual">
       <img class="welcome-portrait" src="{% static 'learning/images/handly-editorial-portrait.webp' %}" width="1122" height="1402" alt="A woman in a red jacket smiling and raising an open hand in greeting." fetchpriority="high">

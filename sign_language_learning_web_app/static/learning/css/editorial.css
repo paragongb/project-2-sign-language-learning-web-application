@@ -30,8 +30,10 @@
 .button--small { min-height: 37px; padding-inline: .72rem; font-size: .82rem; }
 .button--secondary { background: var(--surface); color: var(--blue-dark); border-color: var(--control-line); }
 .button--secondary:hover { color: var(--blue-dark); background: var(--blue-soft); border-color: var(--blue); }
-.button--secondary:is(.delete-sign, .account-delete) { color: var(--danger); }
-.button--secondary:is(.delete-sign, .account-delete):hover { background: var(--rose-soft); border-color: var(--danger); }
+.button--secondary:is(.delete-sign, .account-delete, .level-delete) { color: var(--danger); }
+.button--secondary:is(.delete-sign, .account-delete, .level-delete):hover { background: var(--rose-soft); border-color: var(--danger); }
+.curriculum-level-title { min-width: 0; overflow-wrap: anywhere; }
+.curriculum-level-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .35rem .6rem; }
 
 .page-heading {
   align-items: center;
@@ -113,6 +115,9 @@
 .learner-done { padding: .14rem .4rem; background: var(--mint-soft); color: var(--success); }
 .learner-level h2, .learner-level p { overflow-wrap: anywhere; }
 .learner-level .button { margin-top: auto; }
+.learner-review { margin-bottom: 1.25rem; scroll-margin-top: 6rem; }
+.learner-review p:last-child { margin-bottom: 0; }
+.learner-review li div { min-width: 0; overflow-wrap: anywhere; }
 .learner-empty { grid-column: 1 / -1; padding: clamp(1.2rem, 4vw, 2.2rem); border-left: 4px solid var(--blue); }
 
 .learner-portal .lesson-play { width: min(790px, calc(100% - 3rem)); }

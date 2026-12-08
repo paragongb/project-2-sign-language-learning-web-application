@@ -1,15 +1,22 @@
 import json
 import random
 
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
 from django.db import transaction
 from django.db.models import Count
+from django.db.models.functions import Coalesce
 from django.http import Http404, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
-from django.views.decorators.http import require_http_methods
+from django.views.decorators.http import require_http_methods, require_POST
 
-from .models import ActivityPicture, HandSignSample, LessonActivity, LessonLevel
+from .models import ActivityPicture, HandSignSample, LearnerLevelProgress, LearnerReviewItem, LessonActivity, LessonLevel
+from .progress import (
+    REVIEW_AGAIN_AFTER, SESSION_COMPLETED, SESSION_POSITION_PREFIX, import_session_progress,
+    review_items, schedule_level_review,
+)
 from .recognition import describe_pose, matches_sign
 
 
@@ -130,12 +137,30 @@ def level_editor(request, pk=None):
     }, status=400 if error else 200)
 
 
+@require_POST
+def delete_level(request, pk):
+    with transaction.atomic():
+        level = get_object_or_404(LessonLevel.objects.select_for_update(), pk=pk)
+        level.delete()
+    messages.success(request, f'“{level.title}” was deleted.')
+    return redirect("learning:admin_curriculum")
+
+
 def lessons(request):
-    return render(request, "learning/learner/lessons.html", {
+    context = {
         "title": "Lessons", "portal": "learner", "active_page": "lessons",
         "levels": LessonLevel.objects.filter(published_at__isnull=False).annotate(activity_count=Count("activities")),
-        "completed": request.session.get("completed_levels", []),
-    })
+        "completed": request.session.get(SESSION_COMPLETED, []),
+    }
+    if request.user.is_authenticated:
+        import_session_progress(request)
+        progress = list(request.user.lesson_progress.values_list("level_id", "position", "completed_at"))
+        context["completed"] = {level_id for level_id, _, completed_at in progress if completed_at}
+        context["started"] = {level_id for level_id, position, _ in progress if position}
+        due = review_items(request.user).filter(due_at__lte=timezone.now()).select_related("activity__level")
+        context["review_count"] = due.count()
+        context["review_queue"] = due.order_by("due_at", "pk")[:5]
+    return render(request, "learning/learner/lessons.html", context)
 
 
 def _correct(activity, pictures, answer):
@@ -159,21 +184,83 @@ def _correct(activity, pictures, answer):
     )
 
 
+def _activity_pictures(activity):
+    return list(activity.pictures.select_related("sample").defer("sample__image", "sample__landmarks"))
+
+
+def _check_submission(request, activity, pictures):
+    try:
+        submitted = json.loads(request.POST.get("answer", ""))
+        activity_id = int(request.POST.get("activity", ""))
+    except (ValueError, RecursionError):
+        return None, HttpResponseBadRequest("Invalid lesson answer.")
+    if activity_id != activity.pk:
+        return None, _stale_activity()
+    return _correct(activity, pictures, submitted), None
+
+
+def _stale_activity():
+    return JsonResponse({"error": "This activity has already changed. Reload to continue."}, status=409)
+
+
+def _render_activity(request, context, activity, pictures):
+    options = pictures[1:] if activity.kind == Kind.VARIATION else pictures.copy()
+    random.shuffle(options)
+    words = pictures.copy()
+    random.shuffle(words)
+    context.update({
+        "activity": activity, "options": options, "words": words, "reference": pictures[0],
+    })
+    return render(request, "learning/learner/play_level.html", context)
+
+
+def _record_lesson_answer(learner, level, activities, activity, position, correct):
+    progress, _ = LearnerLevelProgress.objects.get_or_create(learner=learner, level=level)
+    now = timezone.now()
+    updates = {"position": position + int(correct), "updated_at": now}
+    finished = correct and position + 1 == len(activities)
+    if finished:
+        updates["completed_at"] = Coalesce("completed_at", now)
+
+    with transaction.atomic():
+        if not LearnerLevelProgress.objects.filter(pk=progress.pk, position=position).update(**updates):
+            return _stale_activity()
+        if finished:
+            schedule_level_review(learner, activities, now)
+        elif not correct and activity.kind != Kind.IMITATE:
+            LearnerReviewItem.objects.update_or_create(
+                learner=learner, activity=activity, defaults={"due_at": now},
+            )
+    return JsonResponse({"correct": correct})
+
+
 @require_http_methods(["GET", "POST"])
 def play_level(request, pk):
     level = get_object_or_404(LessonLevel, pk=pk, published_at__isnull=False)
     activities = list(level.activities.all())
     if not activities:
         raise Http404
-    session_key = f"lesson_position_{pk}"
-    position = request.session.get(session_key, 0)
+    session_key = f"{SESSION_POSITION_PREFIX}{pk}"
+    authenticated = request.user.is_authenticated
+    if authenticated:
+        import_session_progress(request)
+        progress = request.user.lesson_progress.filter(level=level).first()
+        position = progress.position if progress else 0
+    else:
+        position = request.session.get(session_key, 0)
     complete = position >= len(activities)
     context = {
         "title": level.title, "portal": "learner", "active_page": "lessons",
         "level": level, "total": len(activities), "complete": complete,
+        "next_url": reverse("learning:play_level", args=[pk]),
     }
     if request.method == "POST" and request.POST.get("action") == "restart" and complete:
-        request.session.pop(session_key, None)
+        if authenticated:
+            LearnerLevelProgress.objects.filter(pk=progress.pk, position=position).update(
+                position=0, updated_at=timezone.now(),
+            )
+        else:
+            request.session.pop(session_key, None)
         return redirect("learning:play_level", pk=pk)
     if complete:
         if request.method == "POST":
@@ -181,30 +268,47 @@ def play_level(request, pk):
         return render(request, "learning/learner/play_level.html", context)
 
     activity = activities[position]
-    pictures = list(activity.pictures.select_related("sample").defer("sample__image", "sample__landmarks"))
+    pictures = _activity_pictures(activity)
     if request.method == "POST":
-        try:
-            submitted = json.loads(request.POST.get("answer", ""))
-            activity_id = int(request.POST.get("activity", ""))
-        except (ValueError, RecursionError):
-            return HttpResponseBadRequest("Invalid lesson answer.")
-        if activity_id != activity.pk:
-            return JsonResponse({"error": "This activity has already changed. Reload to continue."}, status=409)
-        correct = _correct(activity, pictures, submitted)
+        correct, error = _check_submission(request, activity, pictures)
+        if error is not None:
+            return error
+        if authenticated:
+            return _record_lesson_answer(request.user, level, activities, activity, position, correct)
         if correct:
             request.session[session_key] = position + 1
             if position + 1 == len(activities):
-                completed = request.session.get("completed_levels", [])
+                completed = request.session.get(SESSION_COMPLETED, [])
                 if pk not in completed:
-                    request.session["completed_levels"] = [*completed, pk]
+                    request.session[SESSION_COMPLETED] = [*completed, pk]
         return JsonResponse({"correct": correct})
 
-    options = pictures[1:] if activity.kind == Kind.VARIATION else pictures.copy()
-    random.shuffle(options)
-    words = pictures.copy()
-    random.shuffle(words)
-    context.update({
-        "activity": activity, "step": position + 1, "options": options,
-        "words": words, "reference": pictures[0],
-    })
-    return render(request, "learning/learner/play_level.html", context)
+    context["step"] = position + 1
+    return _render_activity(request, context, activity, pictures)
+
+
+@login_required(login_url="learning:login")
+@require_http_methods(["GET", "POST"])
+def review_activity(request, pk):
+    items = review_items(request.user)
+    item = get_object_or_404(items.select_related("activity__level"), pk=pk)
+    queue_url = reverse("learning:lessons") + "#review"
+    now = timezone.now()
+    if item.due_at > now:
+        return _stale_activity() if request.method == "POST" else redirect(queue_url)
+
+    activity = item.activity
+    pictures = _activity_pictures(activity)
+    if request.method == "POST":
+        correct, error = _check_submission(request, activity, pictures)
+        if error is not None:
+            return error
+        due_at = now + REVIEW_AGAIN_AFTER if correct else item.due_at
+        if not items.filter(pk=pk, due_at=item.due_at).update(due_at=due_at):
+            return _stale_activity()
+        return JsonResponse({"correct": correct})
+
+    return _render_activity(request, {
+        "title": "Review", "portal": "learner", "active_page": "lessons",
+        "level": activity.level, "is_review": True, "next_url": queue_url,
+    }, activity, pictures)

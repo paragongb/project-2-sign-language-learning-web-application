@@ -2,8 +2,13 @@
 {% load static %}
 {% block content %}
 <div class="page-shell lesson-play">
-  <a class="text-link learner-back" href="{% url 'learning:lessons' %}">All lessons</a>
-  <header class="page-heading"><h1>{{ level.title }}</h1></header>
+  {% if is_review %}
+    <a class="text-link learner-back" href="{{ next_url }}">Review queue</a>
+    <header class="page-heading"><div><h1>Review</h1><p>{{ level.title }}</p></div></header>
+  {% else %}
+    <a class="text-link learner-back" href="{% url 'learning:lessons' %}">All lessons</a>
+    <header class="page-heading"><h1>{{ level.title }}</h1></header>
+  {% endif %}
   {% if complete %}
     <section class="card card--accent capture-panel learner-complete">
       <h2>Level complete</h2>
@@ -14,10 +19,12 @@
       </div>
     </section>
   {% else %}
-    <div class="lesson-progress">
-      <label for="level-progress">Activity {{ step }} of {{ total }}</label>
-      <progress id="level-progress" value="{{ activity.position|add:'-1' }}" max="{{ total }}"></progress>
-    </div>
+    {% if not is_review %}
+      <div class="lesson-progress">
+        <label for="level-progress">Activity {{ step }} of {{ total }}</label>
+        <progress id="level-progress" value="{{ step|add:'-1' }}" max="{{ total }}"></progress>
+      </div>
+    {% endif %}
     <section class="card card--accent capture-panel">
       <form id="lesson-activity" data-kind="{{ activity.kind }}" data-activity="{{ activity.pk }}">
         {% csrf_token %}
@@ -70,10 +77,10 @@
         <p id="activity-feedback" role="status" aria-live="polite"></p>
         <div class="lesson-actions">
           <button id="check-activity" class="button" type="submit" disabled>{% if activity.kind == 'imitate' %}Start practice{% else %}Check answer{% endif %}</button>
-          <a id="next-activity" class="button" href="{% url 'learning:play_level' level.pk %}" hidden>{% if step == total %}See results{% else %}Next activity{% endif %}</a>
+          <a id="next-activity" class="button" href="{{ next_url }}" hidden>{% if is_review %}Back to review queue{% elif step == total %}See results{% else %}Next activity{% endif %}</a>
         </div>
       </form>
-      <noscript><p>Enable JavaScript to play this level.</p></noscript>
+      <noscript><p>Enable JavaScript to complete this activity.</p></noscript>
     </section>
     <script type="module" src="{% static 'learning/js/play-level.js' %}"></script>
   {% endif %}

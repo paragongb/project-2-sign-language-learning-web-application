@@ -48,6 +48,27 @@ class ActivityPicture(models.Model):
         ordering = ["position"]
 
 
+class LearnerLevelProgress(models.Model):
+    learner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="lesson_progress")
+    level = models.ForeignKey(LessonLevel, on_delete=models.CASCADE)
+    position = models.PositiveIntegerField(default=0)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["learner", "level"], name="unique_learner_level_progress")]
+
+
+class LearnerReviewItem(models.Model):
+    learner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="lesson_reviews")
+    activity = models.ForeignKey(LessonActivity, on_delete=models.CASCADE)
+    due_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["learner", "activity"], name="unique_learner_review_activity")]
+        indexes = [models.Index(fields=["learner", "due_at"])]
+
+
 class LearnerFeedback(models.Model):
     author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
     message = models.CharField(max_length=2000)

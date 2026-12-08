@@ -6,6 +6,7 @@
     <div><h1>Curriculum</h1><p>Build levels from Appendix pictures and publish them to Lessons.</p></div>
     {% if level %}<a class="button button--secondary" href="{% url 'learning:admin_curriculum' %}">New level</a>{% endif %}
   </header>
+  {% for message in messages %}<p class="account-notice" role="status">{{ message }}</p>{% endfor %}
   <div class="curriculum-layout">
     <section class="card card--accent capture-panel">
       <h2>{% if level %}Edit draft{% else %}New level{% endif %}</h2>
@@ -42,9 +43,16 @@
       <ul class="curriculum-list">
         {% for item in levels %}
           <li>
-            <div><strong>{{ item.title }}</strong><small>{% if item.published_at %}Published{% else %}Draft{% endif %}</small></div>
-            {% if item.published_at %}<a class="text-link" href="{% url 'learning:play_level' item.pk %}">Play</a>
-            {% else %}<a class="text-link" href="{% url 'learning:edit_level' item.pk %}">Edit draft</a>{% endif %}
+            <div class="curriculum-level-title"><strong>{{ item.title }}</strong><small>{% if item.published_at %}Published{% else %}Draft{% endif %}</small></div>
+            <div class="curriculum-level-actions">
+              {% if item.published_at %}<a class="text-link" href="{% url 'learning:play_level' item.pk %}">Play</a>
+              {% else %}<a class="text-link" href="{% url 'learning:edit_level' item.pk %}">Edit draft</a>{% endif %}
+              <form method="post" action="{% url 'learning:delete_level' item.pk %}"
+                    onsubmit="return confirm('Permanently delete “{{ item.title|escapejs }}” and its activities{% if item.published_at %}, learner progress, and review items{% endif %}?');">
+                {% csrf_token %}
+                <button class="button button--secondary button--small level-delete" type="submit" aria-label="Delete level {{ item.title }}">Delete</button>
+              </form>
+            </div>
           </li>
         {% empty %}<li>No levels yet.</li>{% endfor %}
       </ul>
