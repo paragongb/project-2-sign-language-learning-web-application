@@ -2,46 +2,65 @@
 {% load static %}
 {% block content %}
 <div class="page-shell" id="hand-sign-app" data-save-url="{% url 'learning:save_hand_sign' %}">
-  <header class="page-heading"><div><h1>Appendix</h1><p>Add labelled hand sign pictures for your dataset.</p></div></header>
+  <header class="page-heading"><div><h1>Appendix</h1><p>Add labelled sign videos for motion recognition.</p></div></header>
   <div class="capture-layout">
     <section class="card card--accent capture-panel">
       <h2>Add a hand sign</h2>
-      <p>Use your camera or upload an image. Detected hand points appear on the preview.</p>
+      <p>Upload one sign per WebM or MP4 clip, up to 6 seconds. Keep your hands visible to help recognition.</p>
       <form id="sign-form">
         {% csrf_token %}
         <div class="field"><label for="sign-label">Sign name</label><input class="input" id="sign-label" name="label" maxlength="100" required placeholder="e.g. Hello"></div>
-        <div class="capture-actions">
-          <button class="button button--secondary" type="button" id="start-camera">Open camera</button>
-          <label class="button button--secondary upload-button" for="image-upload">Upload picture</label>
-          <input id="image-upload" type="file" accept="image/jpeg,image/png,image/webp" hidden>
+        <div class="field sign-video-field">
+          <label for="video-upload">Upload video</label>
+          <input class="input" id="video-upload" type="file" accept=".mp4,.webm,video/mp4,video/webm">
         </div>
-        <div class="capture-preview">
-          <video id="camera" autoplay playsinline muted hidden></video>
-          <canvas id="sign-preview" hidden></canvas>
-          <div id="preview-empty">Your camera or picture will appear here.</div>
+        <div class="capture-preview motion-preview">
+          <video id="sign-video-preview" aria-label="Sign video preview" playsinline muted hidden></video>
+          <canvas id="sign-preview" aria-hidden="true" hidden></canvas>
+          <div id="preview-empty">Your video will appear here.</div>
         </div>
-        <div class="capture-actions"><button class="button button--secondary" type="button" id="snap" disabled>Take picture</button><button class="button button--secondary" type="button" id="stop-camera" hidden>Close camera</button><span class="capture-hint">Press Space to take a picture while the camera is open.</span></div>
-        <p id="capture-status" role="status" aria-live="polite">Choose an image to begin.</p>
-        <button class="button" type="submit" id="save-sign" disabled>Save hand sign</button>
+        <p id="capture-status" role="status" aria-live="polite">Choose a video to begin.</p>
+        <button class="button" type="submit" id="save-sign" disabled>Save sign video</button>
       </form>
     </section>
     <section class="card capture-panel">
-      <h2>Saved pictures</h2><p>Your saved hand sign samples appear here.</p>
+      <h2>Saved signs</h2>
       {% for message in messages %}<p class="account-notice{% if message.tags == 'error' %} account-notice--error{% endif %}" role="status">{{ message }}</p>{% endfor %}
       <form method="get" class="saved-picture-controls" id="picture-filters">
-        <div class="field"><label for="picture-search">Search by sign name</label><input class="input" id="picture-search" type="search" name="q" value="{{ search_query }}" placeholder="Search saved pictures"></div>
+        <div class="field"><label for="picture-search">Search by sign name</label><input class="input" id="picture-search" type="search" name="q" value="{{ search_query }}" placeholder="Search saved signs"></div>
         <div class="field"><label for="picture-sort">Sort by</label><select class="select" id="picture-sort" name="sort"><option value="newest" {% if sort_order == 'newest' %}selected{% endif %}>Newest first</option><option value="oldest" {% if sort_order == 'oldest' %}selected{% endif %}>Oldest first</option><option value="name_asc" {% if sort_order == 'name_asc' %}selected{% endif %}>Name A–Z</option><option value="name_desc" {% if sort_order == 'name_desc' %}selected{% endif %}>Name Z–A</option></select></div>
         <noscript><button class="button button--secondary" type="submit">Apply</button></noscript>
       </form>
       <p id="picture-filter-status" role="status" aria-live="polite" hidden></p>
       <div class="sample-grid" id="sample-grid">
         {% for sample in samples %}
-        <article class="sample-card"><img src="{% url 'learning:hand_sign_image' sample.pk %}" alt="{{ sample.label }} hand sign"><div><strong>{{ sample.label }}</strong><small>{{ sample.created_at|date:'M j, Y H:i' }}</small><form method="post" action="{% url 'learning:delete_hand_sign' sample.pk %}" onsubmit="return confirm('Delete this hand sign picture and its landmark data?');">{% csrf_token %}<button class="button button--secondary button--small delete-sign" type="submit" aria-label="Delete {{ sample.label }} hand sign">Delete</button></form></div></article>
-        {% empty %}<p>{% if search_query %}No pictures match your search.{% else %}No hand sign pictures saved yet.{% endif %}</p>{% endfor %}
+          <article class="sample-card">
+            {% if sample.has_video %}
+              <figure class="saved-sign-preview motion-preview">
+                <video controls playsinline muted preload="none" poster="{% url 'learning:hand_sign_image' sample.pk %}" src="{% url 'learning:hand_sign_video' sample.pk %}" data-landmarks-url="{% url 'learning:hand_sign_landmarks' sample.pk %}" aria-label="{{ sample.label }} sign video"></video>
+                <canvas aria-hidden="true"></canvas>
+              </figure>
+            {% else %}
+              <img src="{% url 'learning:hand_sign_image' sample.pk %}" alt="{{ sample.label }} hand sign">
+            {% endif %}
+            <div>
+              <strong>{{ sample.label }}</strong>
+              <small>{% if sample.has_video %}Video{% else %}Picture reference{% endif %} · {{ sample.created_at|date:'M j, Y H:i' }}</small>
+              {% if sample.has_video %}
+                <small>{% if sample.recognition_ready %}Ready for recognition{% else %}Insufficient tracking for recognition{% endif %}</small>
+                <small class="landmark-playback-error" role="status" hidden>Could not load saved hand markers. Play the video again to retry.</small>
+              {% endif %}
+              <form method="post" action="{% url 'learning:delete_hand_sign' sample.pk %}" onsubmit="return confirm('Delete this saved sign and its landmark data?');">
+                {% csrf_token %}
+                <button class="button button--secondary button--small delete-sign" type="submit" aria-label="Delete {{ sample.label }} hand sign">Delete</button>
+              </form>
+            </div>
+          </article>
+        {% empty %}<p>{% if search_query %}No signs match your search.{% else %}No hand signs saved yet.{% endif %}</p>{% endfor %}
       </div>
     </section>
   </div>
 </div>
-<script type="module" src="{% static 'learning/js/hand-signs.js' %}"></script>
+<script type="module" src="{% static 'learning/js/hand-signs.js' %}?v=short-signs"></script>
 <script src="{% static 'learning/js/picture-filters.js' %}" defer></script>
 {% endblock %}

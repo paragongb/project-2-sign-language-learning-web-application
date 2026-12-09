@@ -6,11 +6,12 @@ from django.shortcuts import render
 from django.urls import reverse
 from django.views.decorators.http import require_GET, require_POST
 
-from .models import HandSignSample
-from .recognition import recognize_sign
+from .models import HandSignSample, HandSignVideo
+from .recognition import InvalidSequence, MAX_SEQUENCE_BYTES, closest_sign
 
 
 TEXT_LIMIT = 300
+MIN_TRANSLATION_MATCH_PERCENT = 50
 WORD = re.compile(r"[^\W_]+(?:['’\-][^\W_]+)*")
 
 
@@ -26,6 +27,7 @@ def translation_page(request):
         "active_page": "translator",
         "text_limit": TEXT_LIMIT,
         "has_samples": HandSignSample.objects.exists(),
+        "has_recognition_videos": HandSignVideo.objects.filter(features__isnull=False).exists(),
     })
 
 
@@ -38,10 +40,10 @@ def text_to_sign(request):
         return JsonResponse({"segments": []})
 
     phrases = {}
-    for pk, label in HandSignSample.objects.values_list("pk", "label"):
+    for pk, label, video_pk in HandSignSample.objects.values_list("pk", "label", "motion_video__pk"):
         key = tuple(map(_normalize, WORD.findall(label)))
-        if key:
-            phrases.setdefault(key, (pk, label))
+        if key and (key not in phrases or video_pk and not phrases[key][2]):
+            phrases[key] = (pk, label, bool(video_pk))
     max_words = max(map(len, phrases), default=0)
 
     words = list(WORD.finditer(text))
@@ -52,8 +54,11 @@ def text_to_sign(request):
         for length in range(min(max_words, len(words) - position), 0, -1):
             sample = phrases.get(tuple(normalized[position:position + length]))
             if sample:
-                pk, label = sample
-                segments.append({"label": label, "image": reverse("learning:hand_sign_image", args=[pk])})
+                pk, label, has_video = sample
+                segment = {"label": label, "image": reverse("learning:hand_sign_image", args=[pk])}
+                if has_video:
+                    segment["video"] = reverse("learning:hand_sign_video", args=[pk])
+                segments.append(segment)
                 position += length
                 break
         else:
@@ -64,11 +69,15 @@ def text_to_sign(request):
 
 @require_POST
 def sign_to_text(request):
-    raw = request.POST.get("pose", "")
-    if len(raw) > 16_000:
-        return JsonResponse({"error": "Invalid hand landmarks."}, status=400)
+    raw = request.POST.get("sequence", "")
+    if len(raw) > MAX_SEQUENCE_BYTES:
+        return JsonResponse({"error": "The landmark sequence is too large."}, status=400)
     try:
-        pose = json.loads(raw)
+        label, match_percent = closest_sign(json.loads(raw))
+        if match_percent is None or match_percent < MIN_TRANSLATION_MATCH_PERCENT:
+            label = None
+        return JsonResponse({"label": label, "match_percent": match_percent})
+    except InvalidSequence as error:
+        return JsonResponse({"error": str(error)}, status=400)
     except (ValueError, RecursionError):
-        return JsonResponse({"error": "Invalid hand landmarks."}, status=400)
-    return JsonResponse({"label": recognize_sign(pose)})
+        return JsonResponse({"error": "Invalid landmark sequence."}, status=400)

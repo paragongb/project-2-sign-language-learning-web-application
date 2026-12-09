@@ -12,18 +12,18 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods, require_POST
 
-from .models import ActivityPicture, HandSignSample, LearnerLevelProgress, LearnerReviewItem, LessonActivity, LessonLevel
+from .models import ActivityPicture, HandSignSample, HandSignVideo, LearnerLevelProgress, LearnerReviewItem, LessonActivity, LessonLevel
 from .progress import (
     REVIEW_AGAIN_AFTER, SESSION_COMPLETED, SESSION_POSITION_PREFIX, import_session_progress,
     review_items, schedule_level_review,
 )
-from .recognition import describe_pose, matches_sign
+from .recognition import InvalidSequence, MAX_SEQUENCE_BYTES, has_video_for, recognize_sign
 
 
 Kind = LessonActivity.Kind
 RULES = {
     Kind.IMITATE: (1, 1, "Choose one sign picture and describe how to copy the pose."),
-    Kind.SIGN: (1, 1, "Choose a reference for a sign that can be held still."),
+    Kind.SIGN: (1, 1, "Choose a reference with a motion clip in Appendix."),
     Kind.MATCH: (2, 6, "Choose pictures with different sign names."),
     Kind.SENTENCE: (2, 8, "Enter a phrase and choose its sign pictures in the correct order."),
     Kind.VARIATION: (3, 6, "Choose the reference first, another picture of the same sign second, and different signs for the remaining choices."),
@@ -44,7 +44,7 @@ def _activity_input(rows, *, publish):
         ):
             raise ValueError(f"Activity {number} has invalid picture selections.")
         selected_ids = [pk for pk in ids if pk is not None]
-        samples = HandSignSample.objects.only("id", "label", "landmarks").in_bulk(selected_ids)
+        samples = HandSignSample.objects.only("id", "label").in_bulk(selected_ids)
         if any(pk not in samples for pk in selected_ids):
             raise ValueError(f"One of the pictures in activity {number} is no longer available.")
         prompt = row.get("prompt", "")
@@ -67,8 +67,8 @@ def _validate_publishable_activity(number, kind, ids, samples, prompt):
         len(set(ids)) != len(ids) or labels[0] != labels[1] or labels[0] in labels[2:]
     ):
         raise ValueError(f"Activity {number}. {hint}")
-    if kind == Kind.SIGN and describe_pose(samples[ids[0]].landmarks) is None:
-        raise ValueError(f"The camera reference in activity {number} has no usable hand landmarks.")
+    if kind == Kind.SIGN and not has_video_for(samples[ids[0]].label):
+        raise ValueError(f"Upload a video in Appendix for activity {number}'s sign before publishing.")
     if kind == Kind.SENTENCE and not prompt:
         raise ValueError(f"Enter the phrase for activity {number}.")
     if kind == Kind.IMITATE and not prompt:
@@ -166,8 +166,6 @@ def lessons(request):
 def _correct(activity, pictures, answer):
     if activity.kind == Kind.IMITATE:
         return answer is True
-    if activity.kind == Kind.SIGN:
-        return matches_sign(answer, pictures[0].sample)
     if activity.kind == Kind.VARIATION:
         return type(answer) is int and answer == pictures[1].pk
     if activity.kind == Kind.MATCH:
@@ -185,18 +183,32 @@ def _correct(activity, pictures, answer):
 
 
 def _activity_pictures(activity):
-    return list(activity.pictures.select_related("sample").defer("sample__image", "sample__landmarks"))
+    pictures = list(activity.pictures.select_related("sample").defer("sample__image", "sample__landmarks"))
+    if not pictures:
+        raise Http404
+    return pictures
 
 
 def _check_submission(request, activity, pictures):
     try:
-        submitted = json.loads(request.POST.get("answer", ""))
+        raw = request.POST.get("answer", "")
+        if len(raw) > MAX_SEQUENCE_BYTES:
+            raise ValueError
+        submitted = json.loads(raw)
         activity_id = int(request.POST.get("activity", ""))
     except (ValueError, RecursionError):
         return None, HttpResponseBadRequest("Invalid lesson answer.")
     if activity_id != activity.pk:
         return None, _stale_activity()
-    return _correct(activity, pictures, submitted), None
+    try:
+        if activity.kind == Kind.SIGN:
+            target = pictures[0].sample.label.strip().casefold()
+            label, match_percent = recognize_sign(submitted, target=target)
+            correct = label is not None and label.strip().casefold() == target
+            return {"correct": correct, "match_percent": match_percent}, None
+        return {"correct": _correct(activity, pictures, submitted)}, None
+    except InvalidSequence as error:
+        return None, JsonResponse({"error": str(error)}, status=400)
 
 
 def _stale_activity():
@@ -211,10 +223,13 @@ def _render_activity(request, context, activity, pictures):
     context.update({
         "activity": activity, "options": options, "words": words, "reference": pictures[0],
     })
+    if activity.kind == Kind.IMITATE:
+        context["reference_has_video"] = HandSignVideo.objects.filter(sample_id=pictures[0].sample_id).exists()
     return render(request, "learning/learner/play_level.html", context)
 
 
-def _record_lesson_answer(learner, level, activities, activity, position, correct):
+def _record_lesson_answer(learner, level, activities, activity, position, result):
+    correct = result["correct"]
     progress, _ = LearnerLevelProgress.objects.get_or_create(learner=learner, level=level)
     now = timezone.now()
     updates = {"position": position + int(correct), "updated_at": now}
@@ -231,7 +246,7 @@ def _record_lesson_answer(learner, level, activities, activity, position, correc
             LearnerReviewItem.objects.update_or_create(
                 learner=learner, activity=activity, defaults={"due_at": now},
             )
-    return JsonResponse({"correct": correct})
+    return JsonResponse(result)
 
 
 @require_http_methods(["GET", "POST"])
@@ -269,19 +284,27 @@ def play_level(request, pk):
 
     activity = activities[position]
     pictures = _activity_pictures(activity)
+    camera_unavailable = activity.kind == Kind.SIGN and not has_video_for(pictures[0].sample.label)
+    context["camera_unavailable"] = camera_unavailable
     if request.method == "POST":
-        correct, error = _check_submission(request, activity, pictures)
-        if error is not None:
-            return error
+        if camera_unavailable:
+            if request.POST.get("action") != "skip" or request.POST.get("activity") != str(activity.pk):
+                return _stale_activity()
+            result = {"correct": True}
+        else:
+            result, error = _check_submission(request, activity, pictures)
+            if error is not None:
+                return error
         if authenticated:
-            return _record_lesson_answer(request.user, level, activities, activity, position, correct)
-        if correct:
+            response = _record_lesson_answer(request.user, level, activities, activity, position, result)
+            return redirect("learning:play_level", pk=pk) if camera_unavailable and response.status_code == 200 else response
+        if result["correct"]:
             request.session[session_key] = position + 1
             if position + 1 == len(activities):
                 completed = request.session.get(SESSION_COMPLETED, [])
                 if pk not in completed:
                     request.session[SESSION_COMPLETED] = [*completed, pk]
-        return JsonResponse({"correct": correct})
+        return redirect("learning:play_level", pk=pk) if camera_unavailable else JsonResponse(result)
 
     context["step"] = position + 1
     return _render_activity(request, context, activity, pictures)
@@ -299,16 +322,22 @@ def review_activity(request, pk):
 
     activity = item.activity
     pictures = _activity_pictures(activity)
+    camera_unavailable = activity.kind == Kind.SIGN and not has_video_for(pictures[0].sample.label)
     if request.method == "POST":
-        correct, error = _check_submission(request, activity, pictures)
+        if camera_unavailable:
+            if request.POST.get("action") != "skip" or request.POST.get("activity") != str(activity.pk):
+                return _stale_activity()
+            items.filter(pk=pk, due_at=item.due_at).update(due_at=now + REVIEW_AGAIN_AFTER)
+            return redirect(queue_url)
+        result, error = _check_submission(request, activity, pictures)
         if error is not None:
             return error
-        due_at = now + REVIEW_AGAIN_AFTER if correct else item.due_at
+        due_at = now + REVIEW_AGAIN_AFTER if result["correct"] else item.due_at
         if not items.filter(pk=pk, due_at=item.due_at).update(due_at=due_at):
             return _stale_activity()
-        return JsonResponse({"correct": correct})
+        return JsonResponse(result)
 
     return _render_activity(request, {
         "title": "Review", "portal": "learner", "active_page": "lessons",
-        "level": activity.level, "is_review": True, "next_url": queue_url,
+        "level": activity.level, "is_review": True, "next_url": queue_url, "camera_unavailable": camera_unavailable,
     }, activity, pictures)

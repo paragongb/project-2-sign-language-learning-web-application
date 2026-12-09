@@ -137,6 +137,13 @@
 .learner-portal .translation-mode { border-radius: 0; }
 .learner-portal .translation-mode[aria-pressed="true"] { background: var(--action); color: var(--action-ink); box-shadow: none; }
 .learner-portal .translation-camera { border-radius: 0; background: var(--surface-muted); }
+.motion-preview > * { grid-area: 1 / 1; }
+.motion-preview canvas { pointer-events: none; max-width: 100%; object-fit: contain; }
+.sign-video-field { margin-block: 1rem; }
+.translation-camera canvas { max-height: 340px; transform: scaleX(-1); }
+.saved-sign-preview { display: grid; grid-template-columns: minmax(0, 1fr); margin: 0; background: var(--surface-muted); }
+.saved-sign-preview video, .saved-sign-preview canvas { display: block; width: 100%; height: 150px; object-fit: contain; }
+.sample-card .landmark-playback-error[hidden] { display: none; }
 .learner-portal .translation-transcript, .learner-portal .translation-pictures li { border-radius: 2px; background: var(--surface); }
 
 .learner-portal .dictionary-page { max-width: 760px; padding-block: 1rem; }

@@ -25,19 +25,34 @@
         <progress id="level-progress" value="{{ step|add:'-1' }}" max="{{ total }}"></progress>
       </div>
     {% endif %}
+    {% if camera_unavailable %}
+      <section class="card card--accent capture-panel">
+        <h2>This activity needs a sign video</h2>
+        <p>A video example of {{ reference.sample.label }} is needed for camera practice. You can continue and come back later.</p>
+        <form method="post">
+          {% csrf_token %}
+          <input type="hidden" name="activity" value="{{ activity.pk }}">
+          <button class="button" type="submit" name="action" value="skip">{% if is_review %}Review later{% else %}Continue{% endif %}</button>
+        </form>
+      </section>
+    {% else %}
     <section class="card card--accent capture-panel">
       <form id="lesson-activity" data-kind="{{ activity.kind }}" data-activity="{{ activity.pk }}">
         {% csrf_token %}
         <h2>{{ activity.get_kind_display }}</h2>
         {% if activity.kind == 'imitate' %}
           <figure class="imitation-reference">
-            <img class="lesson-reference" src="{% url 'learning:hand_sign_image' reference.sample_id %}" alt="{{ reference.sample.label }} sign">
+            {% if reference_has_video %}
+              <video class="lesson-reference" controls muted loop playsinline preload="none" poster="{% url 'learning:hand_sign_image' reference.sample_id %}" src="{% url 'learning:hand_sign_video' reference.sample_id %}" aria-label="{{ reference.sample.label }} sign video"></video>
+            {% else %}
+              <img class="lesson-reference" src="{% url 'learning:hand_sign_image' reference.sample_id %}" alt="{{ reference.sample.label }} sign">
+            {% endif %}
             <figcaption><h3>{{ reference.sample.label }}</h3><p>{{ activity.prompt|linebreaksbr }}</p></figcaption>
           </figure>
-          <p>Copy the pose and hold it for 3 seconds.</p>
+          <p>{% if reference_has_video %}Watch the clip and practice the movement for 3 seconds.{% else %}Copy the pose and hold it for 3 seconds.{% endif %}</p>
           <progress id="imitation-timer" max="3" value="0" aria-label="Practice time elapsed"></progress>
         {% elif activity.kind == 'sign' %}
-          <p>Show this sign to your camera and hold the pose while you check it.</p>
+          <p>Select Record attempt, then perform the whole sign once with your hands in view.</p>
           <p class="sign-prompt">{{ reference.sample.label }}</p>
           {% if activity.prompt %}<p>{{ activity.prompt }}</p>{% endif %}
           <video class="lesson-camera" id="practice-camera" autoplay muted playsinline hidden></video>
@@ -76,13 +91,14 @@
         {% endif %}
         <p id="activity-feedback" role="status" aria-live="polite"></p>
         <div class="lesson-actions">
-          <button id="check-activity" class="button" type="submit" disabled>{% if activity.kind == 'imitate' %}Start practice{% else %}Check answer{% endif %}</button>
+          <button id="check-activity" class="button" type="submit" disabled>{% if activity.kind == 'imitate' %}Start practice{% elif activity.kind == 'sign' %}Record attempt{% else %}Check answer{% endif %}</button>
           <a id="next-activity" class="button" href="{{ next_url }}" hidden>{% if is_review %}Back to review queue{% elif step == total %}See results{% else %}Next activity{% endif %}</a>
         </div>
       </form>
       <noscript><p>Enable JavaScript to complete this activity.</p></noscript>
     </section>
-    <script type="module" src="{% static 'learning/js/play-level.js' %}"></script>
+    <script type="module" src="{% static 'learning/js/play-level.js' %}?v=short-signs"></script>
+    {% endif %}
   {% endif %}
 </div>
 {% endblock %}

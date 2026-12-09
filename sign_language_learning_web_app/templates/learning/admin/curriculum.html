@@ -17,7 +17,7 @@
         <div class="field"><label for="level-title">Level title</label><input class="input" id="level-title" name="title" maxlength="100" value="{{ level_title }}" required></div>
         <div class="field"><label for="description">Description <span class="lesson-muted">(optional)</span></label><textarea class="input" id="description" name="description" maxlength="240" rows="2">{{ description }}</textarea></div>
         <h3>Activities</h3>
-        {% if not sample_options %}<p>You can build and save your draft now. Before publishing, add sign pictures in the <a class="text-link" href="{% url 'learning:admin_appendix' %}">Appendix</a> and choose them in your activities.</p>{% endif %}
+        {% if not sample_options %}<p>You can build and save your draft now. Before publishing, add sign examples in the <a class="text-link" href="{% url 'learning:admin_appendix' %}">Appendix</a> and choose them in your activities.</p>{% endif %}
         <div class="lesson-actions activity-picker">
           <div class="field">
             <label for="new-activity-type">Activity type</label>

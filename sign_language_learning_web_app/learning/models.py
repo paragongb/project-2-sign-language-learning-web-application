@@ -13,6 +13,14 @@ class HandSignSample(models.Model):
         ordering = ["-created_at", "-id"]
 
 
+class HandSignVideo(models.Model):
+    sample = models.OneToOneField(HandSignSample, on_delete=models.CASCADE, related_name="motion_video")
+    video = models.BinaryField()
+    content_type = models.CharField(max_length=20)
+    sequence = models.JSONField()
+    features = models.JSONField(null=True, blank=True)
+
+
 class LessonLevel(models.Model):
     title = models.CharField(max_length=100)
     description = models.CharField(max_length=240, blank=True)

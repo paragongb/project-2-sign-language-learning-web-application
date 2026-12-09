@@ -18,17 +18,17 @@ async function updatePictures() {
   sampleGrid.setAttribute('aria-busy', 'true');
   try {
     const response = await fetch(url, { signal: filterRequest.signal, headers: { 'X-Requested-With': 'XMLHttpRequest' } });
-    if (!response.ok) throw new Error('Unable to load saved pictures.');
+    if (!response.ok) throw new Error('Unable to load saved signs.');
     const documentCopy = new DOMParser().parseFromString(await response.text(), 'text/html');
     const updatedGrid = documentCopy.querySelector('#sample-grid');
-    if (!updatedGrid) throw new Error('Unable to load saved pictures.');
+    if (!updatedGrid) throw new Error('Unable to load saved signs.');
     if (version !== filterVersion) return;
     sampleGrid.replaceChildren(...updatedGrid.childNodes);
     history.replaceState(null, '', url);
     filterStatus.hidden = true;
   } catch (error) {
     if (error.name !== 'AbortError' && version === filterVersion) {
-      filterStatus.textContent = 'Could not update saved pictures. Please try again.';
+      filterStatus.textContent = 'Could not update saved signs. Please try again.';
       filterStatus.hidden = false;
     }
   } finally {

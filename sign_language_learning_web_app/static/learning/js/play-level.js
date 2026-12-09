@@ -1,4 +1,4 @@
-import { getLandmarker } from './hand-landmarker.js';
+import { collectAttempt } from './motion.js?v=short-signs';
 
 const form = document.querySelector('#lesson-activity');
 const { kind, activity } = form.dataset;
@@ -13,6 +13,7 @@ let answer;
 let done = false;
 let stream;
 let cameraRevision = 0;
+let capture;
 
 const imitationTimer = document.querySelector('#imitation-timer');
 let imitationComplete = false;
@@ -121,6 +122,7 @@ const closeCamera = document.querySelector('#close-practice-camera');
 
 function stopCamera() {
   cameraRevision++;
+  capture?.abort();
   stream?.getTracks().forEach(track => track.stop());
   stream = null;
   if (video) {
@@ -150,7 +152,7 @@ openCamera?.addEventListener('click', async () => {
     video.hidden = false;
     closeCamera.hidden = false;
     check.disabled = false;
-    feedback.textContent = 'Hold the sign in view, then select Check answer.';
+    feedback.textContent = 'Select Record attempt, then perform the movement.';
   } catch {
     if (revision !== cameraRevision) return;
     stopCamera();
@@ -164,24 +166,15 @@ closeCamera?.addEventListener('click', () => {
 window.addEventListener('pagehide', stopCamera);
 
 async function cameraAnswer() {
-  const frame = document.createElement('canvas');
-  frame.width = video.videoWidth;
-  frame.height = video.videoHeight;
-  if (!frame.width || !frame.height) throw new Error('The camera is still starting. Try again.');
-  frame.getContext('2d').drawImage(video, 0, 0);
-  feedback.textContent = 'Checking your sign…';
-  let result;
-  try {
-    result = (await getLandmarker()).detect(frame);
-  } catch {
-    throw new Error('Hand tracking could not start. Check your internet connection and try again.');
-  }
-  if (!result.landmarks.length) throw new Error('No hands detected. Keep your whole hand in view and try again.');
-  const points = entries => entries.map(({ x, y, z }) => ({ x, y, z }));
-  return { hands: result.landmarks.map((landmarks, index) => ({
-    landmarks: points(landmarks),
-    world_landmarks: points(result.worldLandmarks[index]),
-  })) };
+  capture = new AbortController();
+  feedback.textContent = 'Getting ready to record…';
+  const sequence = await collectAttempt(video, capture.signal, () => {
+    if (feedback.textContent !== 'Recording… Perform the sign now.') {
+      feedback.textContent = 'Recording… Perform the sign now.';
+    }
+  });
+  feedback.textContent = 'Checking your movement…';
+  return sequence;
 }
 
 form.addEventListener('submit', async event => {
@@ -199,18 +192,22 @@ form.addEventListener('submit', async event => {
     data.set('answer', JSON.stringify(submitted));
     const response = await fetch(window.location.href, { method: 'POST', body: data });
     if (response.status === 409) throw new Error('The activity has changed. Refresh to continue.');
+    if (response.status === 400 && response.headers.get('Content-Type')?.includes('application/json')) {
+      throw new Error((await response.json()).error);
+    }
     if (!response.ok) throw new Error('Could not check the answer. Please try again.');
     const result = await response.json();
+    const score = Number.isInteger(result.match_percent) ? ` ${result.match_percent}% match to the lesson sign.` : '';
     if (result.correct) {
       done = true;
-      feedback.textContent = kind === 'imitate' ? 'Practice complete.' : 'Correct!';
+      feedback.textContent = kind === 'imitate' ? 'Practice complete.' : `Correct!${score}`;
       stopCamera();
       check.hidden = true;
       next.hidden = false;
       next.focus();
     } else {
       feedback.textContent = kind === 'sign'
-        ? 'The pose did not match closely enough. Try adjusting your hand shape or angle.'
+        ? `Try the sign again.${score}`
         : 'Try again. You can change your choices before checking.';
     }
   } catch (error) {

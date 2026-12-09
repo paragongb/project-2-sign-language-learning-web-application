@@ -1,22 +1,26 @@
 import json
-import math
+import re
 from datetime import datetime, time, timedelta
 from io import BytesIO
 
 from PIL import Image, ImageDraw, UnidentifiedImageError
 from django.contrib import messages
 from django.contrib.auth import get_user_model
-from django.db.models import Count, Q
+from django.db import transaction
+from django.db.models import Count, Exists, OuterRef, Q
 from django.http import HttpResponse, JsonResponse
 from django.db.models.functions import Lower, TruncDate
 from django.db.models.deletion import ProtectedError
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_GET, require_POST, require_safe
 
-from .models import HandSignSample, LearnerFeedback, LessonLevel
+from .models import HandSignSample, HandSignVideo, LearnerFeedback, LessonLevel
 from .progress import resume_level
+from .recognition import (
+    MAX_UPLOAD_FRAMES, MAX_UPLOAD_SEQUENCE_BYTES, InvalidSequence, motion_features, validate_sequence,
+)
 
 
 LEARNER_PAGES = {
@@ -118,8 +122,11 @@ def admin_page(request, page):
         }
         if sort not in ordering:
             sort = "newest"
+        videos = HandSignVideo.objects.filter(sample_id=OuterRef("pk"))
         context.update({
-            "samples": HandSignSample.objects.defer("image", "landmarks").filter(label__icontains=query).order_by(*ordering[sort]),
+            "samples": HandSignSample.objects.defer("image", "landmarks")
+            .annotate(has_video=Exists(videos), recognition_ready=Exists(videos.filter(features__isnull=False)))
+            .filter(label__icontains=query).order_by(*ordering[sort]),
             "search_query": query,
             "sort_order": sort,
         })
@@ -129,38 +136,56 @@ def admin_page(request, page):
 @require_POST
 def save_hand_sign(request):
     label = request.POST.get("label", "").strip()
-    uploaded = request.FILES.get("image")
+    video = request.FILES.get("video")
+    poster = request.FILES.get("poster")
     if not label or len(label) > 100:
         return JsonResponse({"error": "Enter a sign name of up to 100 characters."}, status=400)
-    if not uploaded or uploaded.size > 10 * 1024 * 1024:
-        return JsonResponse({"error": "Choose an image smaller than 10 MB."}, status=400)
+    if not video or not 0 < video.size <= 15 * 1024 * 1024:
+        return JsonResponse({"error": "Choose a WebM or MP4 video up to 15 MB."}, status=400)
+    if not poster or not 0 < poster.size <= 1024 * 1024:
+        return JsonResponse({"error": "The video preview could not be saved."}, status=400)
+    video_bytes = video.read()
+    if video_bytes[4:8] == b"ftyp":
+        content_type = "video/mp4"
+    elif video_bytes.startswith(b"\x1a\x45\xdf\xa3") and b"\x42\x82\x84webm" in video_bytes[:4096]:
+        content_type = "video/webm"
+    else:
+        return JsonResponse({"error": "Choose a valid WebM or MP4 video."}, status=400)
+
+    landmarks_file = request.FILES.get("sequence")
+    payload = landmarks_file.read(MAX_UPLOAD_SEQUENCE_BYTES + 1) if landmarks_file else request.POST.get("sequence", "")
+    if len(payload) > MAX_UPLOAD_SEQUENCE_BYTES:
+        return JsonResponse({"error": "The landmark sequence is too large."}, status=400)
     try:
-        raw = uploaded.read()
+        sequence = json.loads(payload)
+        aspect, timeline = validate_sequence(sequence, max_frames=MAX_UPLOAD_FRAMES)
+        raw = poster.read()
         with Image.open(BytesIO(raw)) as image:
-            if image.format not in ("JPEG", "PNG", "WEBP") or image.width * image.height > 20_000_000:
+            if image.format != "JPEG" or image.width * image.height > 2_000_000:
                 raise ValueError
             image.verify()
-            content_type = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}[image.format]
-        data = json.loads(request.POST.get("landmarks", ""))
-        hands = data["hands"]
-        if data["model"] != "mediapipe-hand-landmarker-float16-v1" or not isinstance(hands, list) or not 1 <= len(hands) <= 2:
-            raise ValueError
-        for hand in hands:
-            if hand["handedness"] not in ("Left", "Right"):
-                raise ValueError
-            for kind in ("landmarks", "world_landmarks"):
-                points = hand[kind]
-                if not isinstance(points, list) or len(points) != 21:
-                    raise ValueError
-                for point in points:
-                    for axis in ("x", "y", "z"):
-                        number = point[axis]
-                        if isinstance(number, bool) or not isinstance(number, (int, float)) or not math.isfinite(number) or abs(number) > 100:
-                            raise ValueError
-    except (ValueError, KeyError, TypeError, json.JSONDecodeError, UnidentifiedImageError, OSError, Image.DecompressionBombError):
-        return JsonResponse({"error": "The image or hand landmarks are invalid. Please try again."}, status=400)
-    sample = HandSignSample.objects.create(label=label, image=raw, content_type=content_type, landmarks=data)
-    return JsonResponse({"id": sample.pk}, status=201)
+    except InvalidSequence as error:
+        return JsonResponse({"error": str(error)}, status=400)
+    except (ValueError, RecursionError, UnidentifiedImageError, OSError, Image.DecompressionBombError):
+        return JsonResponse({"error": "The video preview or landmark sequence is invalid."}, status=400)
+
+    try:
+        features = motion_features(aspect, timeline)
+    except InvalidSequence:
+        features = None
+    preview_hands = next((frame["hands"] for frame in sequence["frames"] if frame["hands"]), [])
+    with transaction.atomic():
+        sample = HandSignSample.objects.create(
+            label=label, image=raw, content_type="image/jpeg",
+            landmarks={"model": sequence["model"], "hands": preview_hands},
+        )
+        HandSignVideo.objects.create(
+            sample=sample, video=video_bytes, content_type=content_type, sequence=sequence, features=features,
+        )
+    recognition_ready = features is not None
+    notice = "Sign video saved." if recognition_ready else "Sign video saved. Hand tracking was insufficient for recognition."
+    messages.success(request, notice)
+    return JsonResponse({"id": sample.pk, "recognition_ready": recognition_ready}, status=201)
 
 
 @require_GET
@@ -182,6 +207,45 @@ def hand_sign_image(request, pk):
     response = HttpResponse(output.getvalue(), content_type="image/jpeg")
     response["X-Content-Type-Options"] = "nosniff"
     return response
+
+
+@require_safe
+def hand_sign_video(request, pk):
+    video = get_object_or_404(HandSignVideo, sample_id=pk)
+    content = bytes(video.video)
+    size = len(content)
+    requested = request.headers.get("Range")
+    start, end, status = 0, size - 1, 200
+    if requested:
+        match = re.fullmatch(r"bytes=([0-9]{0,12})-([0-9]{0,12})", requested)
+        if match and any(match.groups()):
+            first, last = match.groups()
+            if first:
+                start, end = int(first), min(end, int(last)) if last else end
+            else:
+                start = max(0, size - int(last))
+        else:
+            start = size
+        if start > end:
+            return HttpResponse(status=416, headers={"Content-Range": f"bytes */{size}"})
+        status = 206
+    response = HttpResponse(
+        content[start:end + 1] if request.method == "GET" else b"", content_type=video.content_type, status=status,
+        headers={"Accept-Ranges": "bytes", "Content-Length": end - start + 1, "X-Content-Type-Options": "nosniff"},
+    )
+    if requested:
+        response["Content-Range"] = f"bytes {start}-{end}/{size}"
+    return response
+
+
+@never_cache
+@require_GET
+def hand_sign_landmarks(request, pk):
+    video = get_object_or_404(HandSignVideo.objects.only("sequence"), sample_id=pk)
+    return JsonResponse({"frames": [
+        {"time": frame["time"], "hands": [{"landmarks": hand["landmarks"]} for hand in frame["hands"]]}
+        for frame in video.sequence["frames"]
+    ]})
 
 
 @require_POST

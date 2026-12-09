@@ -1,4 +1,5 @@
-import { getLandmarker } from './hand-landmarker.js';
+import { drawSkeleton, motionSequence, watchMotion } from './motion.js?v=short-signs';
+import { createSignSegmenter } from './sign-segmentation.js?v=transcript-idle';
 
 const app = document.querySelector('#translation-app');
 const token = app.querySelector('[name="csrfmiddlewaretoken"]').value;
@@ -10,8 +11,9 @@ async function translate(url, fields, signal) {
     headers: { 'X-CSRFToken': token },
     signal,
   });
-  if (!response.ok) throw new Error('Translation is unavailable. Try again.');
-  return response.json();
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || 'Translation is unavailable. Try again.');
+  return result;
 }
 
 const input = document.querySelector('#translation-input');
@@ -23,9 +25,20 @@ let textTimer;
 let textRequest;
 
 function displayPictures(segments) {
-  const items = segments.map(({ label, image }) => {
+  const items = segments.map(({ label, image, video }) => {
     const item = document.createElement('li');
-    if (image) {
+    if (video) {
+      const clip = document.createElement('video');
+      clip.src = video;
+      clip.poster = image;
+      clip.controls = true;
+      clip.playsInline = true;
+      clip.muted = true;
+      clip.loop = true;
+      clip.preload = 'none';
+      clip.setAttribute('aria-label', `${label} sign video`);
+      item.append(clip);
+    } else if (image) {
       const picture = document.createElement('img');
       picture.src = image;
       picture.alt = `${label} sign`;
@@ -45,7 +58,7 @@ function displayPictures(segments) {
   signPictures.replaceChildren(...items);
   const found = segments.filter(segment => segment.image).length;
   textStatus.textContent = found
-    ? `${found} ${found === 1 ? 'sign' : 'signs'} found. Read the pictures in order.`
+    ? `${found} ${found === 1 ? 'sign' : 'signs'} found. View the signs in order.`
     : 'No saved signs match this text.';
 }
 
@@ -57,7 +70,7 @@ function queueTextTranslation() {
   clearText.disabled = !input.value;
   signPictures.replaceChildren();
   if (!text) {
-    textStatus.textContent = 'Matching pictures appear as you type.';
+    textStatus.textContent = 'Matching signs appear as you type.';
     return;
   }
   textStatus.textContent = 'Looking up signs…';
@@ -84,6 +97,7 @@ clearText.addEventListener('click', () => {
 });
 
 const video = document.querySelector('#translation-camera');
+const skeleton = document.querySelector('#translation-skeleton');
 const cameraPlaceholder = document.querySelector('#camera-placeholder');
 const startCamera = document.querySelector('#start-translation-camera');
 const stopCameraButton = document.querySelector('#stop-translation-camera');
@@ -91,93 +105,76 @@ const cameraStatus = document.querySelector('#camera-translation-status');
 const transcript = document.querySelector('#translation-transcript');
 const clearTranscript = document.querySelector('#clear-transcript');
 const hasSamples = !startCamera.disabled;
+const transcriptIdleMs = 10000;
 let cameraSession;
-let words = [];
-let candidate = null;
-let candidateFrames = 0;
-let lastSign = null;
-let missedFrames = 0;
+let transcriptTimer;
 
 function showCameraStatus(message) {
   if (cameraStatus.textContent !== message) cameraStatus.textContent = message;
 }
 
-function resetRecognition() {
-  candidate = null;
-  candidateFrames = 0;
-  lastSign = null;
-  missedFrames = 0;
+function appendTranslation(label, matchPercent) {
+  if (clearTranscript.disabled) transcript.replaceChildren();
+  const word = document.createElement('span');
+  word.className = 'translation-word';
+  const score = document.createElement('small');
+  score.textContent = `${matchPercent}%`;
+  word.append(`${label} `, score);
+  transcript.append(word, ' ');
+  transcript.classList.add('has-text');
+  clearTranscript.disabled = false;
 }
 
-function renderTranscript() {
-  transcript.textContent = words.length ? words.join(' ') : 'Your signs will appear here.';
-  transcript.classList.toggle('has-text', words.length > 0);
-  clearTranscript.disabled = !words.length;
+function resetTranscript() {
+  clearTimeout(transcriptTimer);
+  if (cameraSession) cameraSession.revision++;
+  transcript.textContent = 'Your signs will appear here.';
+  transcript.classList.remove('has-text');
+  clearTranscript.disabled = true;
 }
 
-function recordPrediction(label, hasHands) {
-  if (!label) {
-    candidate = null;
-    candidateFrames = 0;
-    if (++missedFrames >= 2) lastSign = null;
-    showCameraStatus(hasHands ? 'No clear match in the Appendix.' : 'Bring your hands into view.');
-    return;
-  }
-  missedFrames = 0;
-  if (candidate !== label) {
-    candidate = label;
-    candidateFrames = 0;
-  }
-  if (++candidateFrames < 2) {
-    showCameraStatus('Hold the pose briefly…');
-    return;
-  }
-  if (label !== lastSign) {
-    words.push(label);
-    lastSign = label;
-    renderTranscript();
-  }
-  showCameraStatus(`Recognized: ${label}`);
+function restartTranscriptTimer() {
+  clearTimeout(transcriptTimer);
+  transcriptTimer = setTimeout(resetTranscript, transcriptIdleMs);
 }
 
 function stopCamera(message = 'Camera closed.') {
   const session = cameraSession;
   cameraSession = null;
   if (session) {
-    clearTimeout(session.timer);
     session.request.abort();
     session.stream?.getTracks().forEach(track => track.stop());
   }
   video.srcObject = null;
-  video.hidden = true;
+  video.hidden = skeleton.hidden = true;
   cameraPlaceholder.hidden = false;
   startCamera.disabled = !hasSamples;
   stopCameraButton.hidden = true;
-  resetRecognition();
   showCameraStatus(message);
 }
 
-async function readFrame(session, detector) {
-  if (cameraSession !== session) return;
+function queueSign(session, frames) {
+  const revision = session.revision;
+  session.pending = session.pending.then(() => recognizeSign(session, frames, revision));
+}
+
+async function recognizeSign(session, frames, revision) {
+  if (cameraSession !== session || revision !== session.revision) return;
+  showCameraStatus('Checking the movement…');
   try {
-    if (video.readyState >= 2 && video.currentTime !== session.lastFrame) {
-      session.lastFrame = video.currentTime;
-      const result = detector.detect(video);
-      const hands = result.landmarks.map((landmarks, index) => ({
-        landmarks,
-        world_landmarks: result.worldLandmarks[index],
-      }));
-      let label = null;
-      if (hands.length) {
-        const result = await translate(app.dataset.cameraUrl, { pose: JSON.stringify({ hands }) }, session.request.signal);
-        label = result.label;
-      }
-      if (cameraSession !== session) return;
-      recordPrediction(label, hands.length > 0);
+    const { label, match_percent: matchPercent } = await translate(app.dataset.cameraUrl, {
+      sequence: JSON.stringify(motionSequence(video, frames)),
+    }, AbortSignal.any([session.request.signal, AbortSignal.timeout(10000)]));
+    if (cameraSession !== session || revision !== session.revision) return;
+    if (label) {
+      appendTranslation(label, matchPercent);
+      showCameraStatus('Ready for the next sign.');
+    } else {
+      const score = Number.isInteger(matchPercent) ? ` Closest saved example was ${matchPercent}% similar.` : '';
+      showCameraStatus(`No clear match.${score} Show the sign again, then pause briefly.`);
     }
-    session.timer = setTimeout(() => readFrame(session, detector), 280);
-  } catch {
-    if (cameraSession === session) stopCamera('Live recognition stopped. Open the camera to try again.');
+  } catch (error) {
+    if (cameraSession === session && revision === session.revision) showCameraStatus(error.message);
   }
 }
 
@@ -186,7 +183,8 @@ startCamera.addEventListener('click', async () => {
     showCameraStatus('Camera access requires a supported browser on HTTPS or localhost.');
     return;
   }
-  const session = { request: new AbortController() };
+  const session = { request: new AbortController(), pending: Promise.resolve(), revision: 0 };
+  const trackSign = createSignSegmenter(frames => queueSign(session, frames), restartTranscriptTimer);
   cameraSession = session;
   startCamera.disabled = true;
   stopCameraButton.hidden = false;
@@ -205,7 +203,7 @@ startCamera.addEventListener('click', async () => {
     video.srcObject = stream;
     await video.play();
     if (cameraSession !== session) return;
-    video.hidden = false;
+    video.hidden = skeleton.hidden = false;
     cameraPlaceholder.hidden = true;
   } catch {
     if (cameraSession === session) stopCamera('Camera unavailable. Check your browser permissions and try again.');
@@ -213,10 +211,14 @@ startCamera.addEventListener('click', async () => {
   }
   showCameraStatus('Loading hand recognition…');
   try {
-    const detector = await getLandmarker();
+    await watchMotion(video, session.request.signal, (hands, seconds) => {
+      drawSkeleton(skeleton, video, hands);
+      trackSign(hands, seconds);
+    }, () => {
+      if (cameraSession === session) stopCamera('Live recognition stopped. Open the camera to try again.');
+    });
     if (cameraSession !== session) return;
-    showCameraStatus('Hold a sign in view.');
-    readFrame(session, detector);
+    showCameraStatus('Perform one sign, then pause briefly.');
   } catch {
     if (cameraSession === session) stopCamera('Hand recognition could not load. Check your connection and try again.');
   }
@@ -226,8 +228,8 @@ stopCameraButton.addEventListener('click', () => {
   startCamera.focus();
 });
 clearTranscript.addEventListener('click', () => {
-  words = [];
-  renderTranscript();
+  resetTranscript();
+  if (cameraSession) showCameraStatus('Perform one sign, then pause briefly.');
 });
 
 const modes = [...document.querySelectorAll('[data-mode]')];

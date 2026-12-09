@@ -1,4 +1,5 @@
 import json
+import math
 from datetime import timedelta
 from io import BytesIO
 from unittest.mock import patch
@@ -15,7 +16,42 @@ from django.urls import resolve, reverse
 from django.utils import timezone
 
 from .middleware import ADMIN_SESSION_COOKIE
-from .models import HandSignSample, LearnerFeedback, LearnerLevelProgress, LearnerReviewItem, LessonActivity, LessonLevel
+from .models import HandSignSample, HandSignVideo, LearnerFeedback, LearnerLevelProgress, LearnerReviewItem, LessonActivity, LessonLevel
+from .recognition import MODEL, describe_motion, recognize_sign
+
+
+def sign_sequence(dx=0, dy=0, *, frame_count=9, frame_ms=100):
+    points = [{"x": 0.4 + index * 0.006, "y": 0.5 - index * 0.003, "z": 0} for index in range(21)]
+    return {
+        "model": MODEL, "width": 640, "height": 480,
+        "frames": [
+            {"time": index * frame_ms, "hands": [{"handedness": "Right", "world_landmarks": points, "landmarks": [
+                {**point, "x": point["x"] + dx * index / (frame_count - 1),
+                 "y": point["y"] + dy * index / (frame_count - 1)} for point in points
+            ]}]}
+            for index in range(frame_count)
+        ],
+    }
+
+
+def mirror_sign_sequence(sequence):
+    opposite = {"Left": "Right", "Right": "Left"}
+    return {**sequence, "frames": [
+        {**frame, "hands": [
+            {**hand, "handedness": opposite[hand["handedness"]],
+             "landmarks": [{**point, "x": 1 - point["x"]} for point in hand["landmarks"]],
+             "world_landmarks": [{**point, "x": -point["x"]} for point in hand["world_landmarks"]]}
+            for hand in frame["hands"]
+        ]}
+        for frame in sequence["frames"]
+    ]}
+
+
+def attach_video(sample, sequence):
+    return HandSignVideo.objects.create(
+        sample=sample, video=b"clip", content_type="video/mp4",
+        sequence=sequence, features=describe_motion(sequence),
+    )
 
 
 def force_staff_login(client, user):
@@ -60,19 +96,95 @@ class HandSignSampleTests(TestCase):
         self.image = image.getvalue()
         points = [{"x": 0.5, "y": 0.5, "z": 0.0} for _ in range(21)]
         self.landmarks = {"model": "mediapipe-hand-landmarker-float16-v1", "hands": [{"handedness": "Left", "landmarks": points, "world_landmarks": points}]}
+        self.clip = b"\x00\x00\x00\x14ftypisom\x00\x00\x00\x00isom"
 
-    def test_save_and_retrieve_sample(self):
-        response = self.client.post(reverse("learning:save_hand_sign"), {
-            "label": "Hello", "image": SimpleUploadedFile("sign.jpg", self.image, content_type="image/jpeg"),
-            "landmarks": json.dumps(self.landmarks),
+    def upload_video(self, sequence, *, label="Hello"):
+        return self.client.post(reverse("learning:save_hand_sign"), {
+            "label": label, "poster": SimpleUploadedFile("sign.jpg", self.image, content_type="image/jpeg"),
+            "video": SimpleUploadedFile("sign.mp4", self.clip, content_type="video/mp4"),
+            "sequence": SimpleUploadedFile(
+                "landmarks.json", json.dumps(sequence).encode(), content_type="application/json",
+            ),
         })
+
+    def test_save_and_retrieve_video_and_ordered_landmarks(self):
+        appendix = self.client.get(reverse("learning:admin_appendix"))
+        self.assertContains(appendix, 'id="video-upload" type="file"')
+        self.assertNotContains(appendix, "Open camera")
+        self.assertNotContains(appendix, "Record sign")
+        sequence = sign_sequence(dy=0.22, frame_count=120, frame_ms=33)
+        sequence["frames"][0]["hands"] = []
+        sequence["frames"][32]["hands"] = []
+        response = self.upload_video(sequence)
         self.assertEqual(response.status_code, 201)
+        self.assertTrue(response.json()["recognition_ready"])
         sample = HandSignSample.objects.get()
         self.assertEqual(bytes(sample.image), self.image)
-        self.assertEqual(sample.landmarks, self.landmarks)
+        self.assertEqual(sample.motion_video.sequence, sequence)
+        self.assertEqual(sample.landmarks["hands"], sequence["frames"][1]["hands"])
+        self.assertEqual(bytes(sample.motion_video.video), self.clip)
         self.assertEqual(Client().get(reverse("learning:hand_sign_image", args=[sample.pk])).status_code, 200)
+        video_url = reverse("learning:hand_sign_video", args=[sample.pk])
+        result = Client().get(video_url, headers={"Range": "bytes=4-7"})
+        self.assertEqual(result.status_code, 206)
+        self.assertEqual(result.content, b"ftyp")
+        self.assertEqual(result["Content-Range"], f"bytes 4-7/{len(self.clip)}")
+        self.assertEqual(Client().head(video_url)["Content-Length"], str(len(self.clip)))
 
-    def test_reject_missing_landmarks(self):
+    def test_save_and_play_clips_with_incomplete_tracking(self):
+        for label, missing in (("Hello", slice(28, 92)), ("Thanks", slice(None))):
+            with self.subTest(label=label):
+                sequence = sign_sequence(dy=0.22, frame_count=120, frame_ms=33)
+                for frame in sequence["frames"][missing]:
+                    frame["hands"] = []
+                response = self.upload_video(sequence, label=label)
+                self.assertEqual(response.status_code, 201)
+                self.assertFalse(response.json()["recognition_ready"])
+                sample = HandSignSample.objects.get(label=label)
+                self.assertIsNone(sample.motion_video.features)
+                self.assertEqual(sample.motion_video.sequence, sequence)
+                video_url = reverse("learning:hand_sign_video", args=[sample.pk])
+                self.assertEqual(self.client.get(video_url).content, self.clip)
+                playback_url = reverse("learning:hand_sign_landmarks", args=[sample.pk])
+                self.assertEqual(self.client.get(playback_url).json()["frames"], [
+                    {"time": frame["time"], "hands": [{"landmarks": hand["landmarks"]} for hand in frame["hands"]]}
+                    for frame in sequence["frames"]
+                ])
+                self.assertEqual(Client().get(playback_url).status_code, 302)
+                page = self.client.get(reverse("learning:admin_appendix"))
+                self.assertContains(page, f'data-landmarks-url="{playback_url}"')
+                self.assertContains(page, "Insufficient tracking for recognition")
+
+        response = Client().post(reverse("learning:sign_to_text"), {
+            "sequence": json.dumps(sign_sequence(dy=0.22)),
+        })
+        self.assertEqual(response.json(), {"label": None, "match_percent": None})
+        self.assertFalse(Client().get(reverse("learning:translator")).context["has_recognition_videos"])
+
+    def test_short_sign_with_empty_lead_in_and_tail_is_ready(self):
+        sequence = sign_sequence(dy=0.22, frame_count=11, frame_ms=33)
+        tracked = sequence["frames"]
+        sequence["frames"] = [
+            {"time": index * 33, "hands": tracked[index - 20]["hands"] if 20 <= index < 31 else []}
+            for index in range(65)
+        ]
+        response = self.upload_video(sequence)
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(response.json()["recognition_ready"])
+        self.assertEqual(HandSignVideo.objects.get().sequence, sequence)
+
+        response = Client().post(reverse("learning:sign_to_text"), {
+            "sequence": json.dumps(sign_sequence(dy=0.22, frame_count=6, frame_ms=66)),
+        })
+        self.assertEqual(response.json(), {"label": "Hello", "match_percent": 100})
+
+    def test_reject_unordered_timestamps_before_saving(self):
+        sequence = sign_sequence(dy=0.22)
+        sequence["frames"][2]["time"] = sequence["frames"][1]["time"]
+        self.assertEqual(self.upload_video(sequence).status_code, 400)
+        self.assertFalse(HandSignSample.objects.exists())
+
+    def test_reject_picture_only_submission(self):
         response = self.client.post(reverse("learning:save_hand_sign"), {
             "label": "Hello", "image": SimpleUploadedFile("sign.jpg", self.image, content_type="image/jpeg"),
             "landmarks": json.dumps({"model": "mediapipe-hand-landmarker-float16-v1", "hands": []}),
@@ -99,7 +211,7 @@ class HandSignSampleTests(TestCase):
         response = self.client.get(url, {"sort": "oldest"})
         self.assertEqual([sample.label for sample in response.context["samples"]], ["zebra", "Hello", "HELLO again"])
         response = self.client.get(url, {"q": "missing"})
-        self.assertContains(response, "No pictures match your search.")
+        self.assertContains(response, "No signs match your search.")
 
 
 class CurriculumTests(TestCase):
@@ -117,6 +229,10 @@ class CurriculumTests(TestCase):
         self.other = HandSignSample.objects.create(label="Friend", landmarks=other_pose)
 
     def test_draft_then_publish_and_play_in_order(self):
+        correct_motion = sign_sequence(dy=0.25)
+        incorrect_motion = sign_sequence(dy=-0.25)
+        attach_video(self.first, correct_motion)
+        attach_video(self.other, incorrect_motion)
         rows = [
             {"kind": "sign", "sample_ids": [self.first.pk]},
             {"kind": "match", "sample_ids": [self.first.pk, self.other.pk]},
@@ -147,8 +263,10 @@ class CurriculumTests(TestCase):
         sign, pairs, sentence, variation = activities
         self.assertContains(self.client.get(play_url), "Show the sign")
         self.assertEqual(answer(pairs, {}).status_code, 409)
-        self.assertEqual(answer(sign, self.other.landmarks).json(), {"correct": False})
-        self.assertEqual(answer(sign, self.pose).json(), {"correct": True})
+        incorrect_result = answer(sign, incorrect_motion).json()
+        self.assertFalse(incorrect_result["correct"])
+        self.assertIn(incorrect_result["match_percent"], range(100))
+        self.assertEqual(answer(sign, mirror_sign_sequence(correct_motion)).json(), {"correct": True, "match_percent": 100})
 
         self.assertContains(self.client.get(play_url), "Connect the dots")
         pair_ids = [picture.pk for picture in pairs.pictures.all()]
@@ -180,6 +298,20 @@ class CurriculumTests(TestCase):
         self.assertContains(response, "different sign name", status_code=400)
         self.assertFalse(LessonActivity.objects.exists())
         self.assertFalse(LessonLevel.objects.exists())
+
+    def test_legacy_camera_activity_can_continue_and_uses_video_once_available(self):
+        level = LessonLevel.objects.create(title="Legacy lesson", published_at=timezone.now())
+        activity = level.activities.create(kind=LessonActivity.Kind.SIGN, position=1)
+        activity.pictures.create(sample=self.first, position=1)
+        url = reverse("learning:play_level", args=[level.pk])
+        self.assertContains(self.client.get(url), "This activity needs a sign video")
+        self.assertRedirects(self.client.post(url, {"action": "skip", "activity": activity.pk}), url)
+        self.assertContains(self.client.get(url), "Level complete")
+
+        attach_video(HandSignSample.objects.create(label=self.first.label, landmarks={}), sign_sequence(dx=0.25))
+        self.client.post(url, {"action": "restart"})
+        self.assertContains(self.client.get(url), "Record attempt")
+        self.assertEqual(self.client.post(url, {"action": "skip", "activity": activity.pk}).status_code, 400)
 
     def test_builder_is_available_without_appendix_pictures(self):
         HandSignSample.objects.all().delete()
@@ -346,6 +478,27 @@ class LearnerProgressTests(TestCase):
         with patch("learning.curriculum.timezone.now", return_value=now + timedelta(days=2)):
             self.assertContains(self.client.get(self.lessons_url), "2 activities ready to review.")
 
+    def test_camera_feedback_in_saved_progress_and_review(self):
+        level = LessonLevel.objects.create(title="Camera practice", published_at=timezone.now())
+        activity = level.activities.create(kind=LessonActivity.Kind.SIGN, position=1)
+        sample = HandSignSample.objects.create(label="Hello", landmarks={})
+        activity.pictures.create(sample=sample, position=1)
+        example = sign_sequence(dy=-0.25)
+        attach_video(sample, example)
+        play_url = reverse("learning:play_level", args=[level.pk])
+        incorrect = {"activity": activity.pk, "answer": json.dumps(sign_sequence(dy=0.25))}
+        correct = {"activity": activity.pk, "answer": json.dumps(example)}
+
+        failed_lesson = self.client.post(play_url, incorrect).json()
+        self.assertFalse(failed_lesson["correct"])
+        self.assertIn(failed_lesson["match_percent"], range(100))
+        item = LearnerReviewItem.objects.get(learner=self.learner, activity=activity)
+        review_url = reverse("learning:review_activity", args=[item.pk])
+        self.assertEqual(self.client.post(review_url, incorrect).json(), failed_lesson)
+        self.assertEqual(self.client.post(review_url, correct).json(), {"correct": True, "match_percent": 100})
+        self.assertEqual(self.client.get(play_url).context["activity"], activity)
+        self.assertEqual(self.client.post(play_url, correct).json(), {"correct": True, "match_percent": 100})
+
     def test_existing_session_progress_moves_to_account_without_overwriting_saved_progress(self):
         session = self.client.session
         session[f"lesson_position_{self.level.pk}"] = 1
@@ -368,21 +521,145 @@ class TranslatorTests(TestCase):
             {"label": "friend", "image": None},
         ]})
 
-    def test_camera_returns_only_unambiguous_saved_signs(self):
-        points = [{"x": index / 100, "y": index / 200, "z": 0} for index in range(21)]
-        pose = {"hands": [{"landmarks": points, "world_landmarks": points}]}
+    def test_camera_matches_motion_order_and_rejects_still_or_dissimilar_attempts(self):
         url = reverse("learning:sign_to_text")
+        up = sign_sequence(dy=-0.25)
+        down = sign_sequence(dy=0.25)
 
         def recognize(data):
-            return self.client.post(url, {"pose": json.dumps(data)}).json()
+            return self.client.post(url, {"sequence": json.dumps(data)})
 
-        self.assertEqual(recognize(pose), {"label": None})
-        HandSignSample.objects.create(label="Hello", landmarks=pose)
-        HandSignSample.objects.create(label="Hello", landmarks=pose)
-        self.assertEqual(recognize(pose), {"label": "Hello"})
-        self.assertEqual(recognize({"hands": []}), {"label": None})
-        HandSignSample.objects.create(label="Bye", landmarks=pose)
-        self.assertEqual(recognize(pose), {"label": None})
+        HandSignSample.objects.create(label="Static only", landmarks={})
+        self.assertEqual(recognize(up).json(), {"label": None, "match_percent": None})
+
+        attach_video(HandSignSample.objects.create(label="Up", landmarks={}), up)
+        exact = recognize(up).json()
+        self.assertEqual(exact, {"label": "Up", "match_percent": 100})
+        close = recognize(sign_sequence(dy=-0.21)).json()
+        different = recognize(down).json()
+        self.assertEqual(close["label"], "Up")
+        self.assertIsNone(different["label"])
+        self.assertTrue(0 <= different["match_percent"] < close["match_percent"] < exact["match_percent"])
+
+        attach_video(HandSignSample.objects.create(label="Down", landmarks={}), down)
+        self.assertEqual(recognize(sign_sequence(dy=0.25, frame_count=13)).json(), {"label": "Down", "match_percent": 100})
+        reversed_clip = {**down, "frames": [
+            {**frame, "time": index * 100} for index, frame in enumerate(reversed(down["frames"]))
+        ]}
+        self.assertEqual(recognize(reversed_clip).json(), exact)
+        self.assertEqual(recognize(sign_sequence()).status_code, 400)
+
+    def test_camera_translates_at_50_percent_and_above_using_the_displayed_score(self):
+        sequence = sign_sequence(dx=0.22)
+        attach_video(HandSignSample.objects.create(label="Hello", landmarks={}), sequence)
+        url = reverse("learning:sign_to_text")
+        for percent, label in ((49, None), (50, "Hello"), (51, "Hello")):
+            with self.subTest(percent=percent):
+                with patch("learning.recognition._reference_distance", return_value=-math.log(percent / 100)):
+                    response = self.client.post(url, {"sequence": json.dumps(sequence)})
+                    self.assertEqual(response.json(), {"label": label, "match_percent": percent})
+                    self.assertEqual(recognize_sign(sequence, target="Hello"), (None, percent))
+
+    def test_text_lookup_prefers_a_clip_even_if_a_photo_was_saved_later(self):
+        sample = HandSignSample.objects.create(label="Hello", landmarks={})
+        attach_video(sample, sign_sequence(dx=0.20))
+        HandSignSample.objects.create(label="hello", landmarks={})
+        result = self.client.post(reverse("learning:text_to_sign"), {"text": "Hello"}).json()["segments"][0]
+        self.assertEqual(result["video"], reverse("learning:hand_sign_video", args=[sample.pk]))
+
+    def test_camera_matches_slanted_motion_with_a_different_position_speed_and_reach(self):
+        reference = sign_sequence(dx=0.21, dy=-0.17)
+        attach_video(HandSignSample.objects.create(label="Hello", landmarks={}), reference)
+        url = reverse("learning:sign_to_text")
+        aspect = reference["width"] / reference["height"]
+        for reach, degrees in ((0.63, 26), (1.52, -27)):
+            with self.subTest(reach=reach, degrees=degrees):
+                angle = math.radians(degrees)
+                sine, cosine = math.sin(angle), math.cos(angle)
+                attempt = sign_sequence(dx=0.21 * reach, dy=-0.17 * reach, frame_count=12, frame_ms=68)
+                for frame in attempt["frames"]:
+                    for hand in frame["hands"]:
+                        for field, x_scale in (("landmarks", aspect), ("world_landmarks", 1)):
+                            rotated = []
+                            for point in hand[field]:
+                                x, y = (point["x"] - 0.4) * x_scale, point["y"] - 0.5
+                                rotated.append({**point, "x": 0.31 + 0.8 * (cosine * x - sine * y) / x_scale,
+                                                "y": 0.57 + 0.8 * (sine * x + cosine * y)})
+                            hand[field] = rotated
+                response = self.client.post(url, {"sequence": json.dumps(attempt)}).json()
+                self.assertEqual(response["label"], "Hello")
+                self.assertIn(response["match_percent"], range(1, 100))
+
+    def test_lesson_rejects_the_same_wrist_path_with_a_different_hand_shape(self):
+        reference = sign_sequence(dx=0.20)
+        attach_video(HandSignSample.objects.create(label="Hello", landmarks={}), reference)
+
+        attempt = sign_sequence(dx=0.20)
+        for frame in attempt["frames"]:
+            hand = frame["hands"][0]
+            hand["world_landmarks"] = [{**point, "z": 0.20 if index in (4, 8, 12, 16, 20) else 0}
+                                       for index, point in enumerate(hand["world_landmarks"])]
+        label, _ = recognize_sign(attempt, target="Hello")
+        self.assertIsNone(label)
+
+    def test_camera_matches_a_sign_with_extra_motion_before_and_after(self):
+        sequence = sign_sequence(dx=0.22, frame_count=13, frame_ms=70)
+        first, last = sequence["frames"][0], sequence["frames"][-1]
+
+        def move_hand(frame, offset):
+            return {"hands": [
+                {**hand, "landmarks": [{**point, "y": point["y"] + offset} for point in hand["landmarks"]]}
+                for hand in frame["hands"]
+            ]}
+
+        with_padding = {**sequence, "frames": [
+            {**frame, "time": index * 70}
+            for index, frame in enumerate([
+                move_hand(first, .23), move_hand(first, .12), *sequence["frames"],
+                move_hand(last, .12), move_hand(last, .23),
+            ])
+        ]}
+        sample = HandSignSample.objects.create(label="Hello", landmarks={})
+        for reference, attempt in ((sequence, with_padding), (with_padding, sequence)):
+            with self.subTest(reference_frames=len(reference["frames"])):
+                video = attach_video(sample, reference)
+                response = self.client.post(reverse("learning:sign_to_text"), {"sequence": json.dumps(attempt)})
+                self.assertEqual(response.json()["label"], "Hello")
+                video.delete()
+
+    def test_camera_matches_either_hand_against_a_single_saved_clip(self):
+        hello = sign_sequence(dx=0.22, dy=-0.14)
+        thanks = sign_sequence(dx=-0.17, dy=0.24)
+        for label, reference in (("Hello", hello), ("Thanks", mirror_sign_sequence(thanks))):
+            attach_video(HandSignSample.objects.create(label=label, landmarks={}), reference)
+
+        url = reverse("learning:sign_to_text")
+        for label, attempt in (("Hello", hello), ("Hello", mirror_sign_sequence(hello)), ("Thanks", thanks)):
+            with self.subTest(label=label, handedness=attempt["frames"][0]["hands"][0]["handedness"]):
+                self.assertEqual(self.client.post(url, {"sequence": json.dumps(attempt)}).json(), {
+                    "label": label, "match_percent": 100,
+                })
+
+    def test_camera_matches_a_mirrored_two_handed_sign(self):
+        sequence = sign_sequence(dx=0.22, dy=0.15)
+        left_hand = mirror_sign_sequence(sign_sequence())["frames"][0]["hands"][0]
+        for frame in sequence["frames"]:
+            frame["hands"].append(left_hand)
+        attach_video(HandSignSample.objects.create(label="Together", landmarks={}), sequence)
+
+        response = self.client.post(reverse("learning:sign_to_text"), {
+            "sequence": json.dumps(mirror_sign_sequence(sequence)),
+        })
+        self.assertEqual(response.json(), {"label": "Together", "match_percent": 100})
+
+    def test_camera_selects_a_word_when_lesson_recognition_reports_a_tie(self):
+        sequence = sign_sequence(dx=0.22)
+        for label, reference in (("First", sequence), ("Second", mirror_sign_sequence(sequence))):
+            attach_video(HandSignSample.objects.create(label=label, landmarks={}), reference)
+
+        response = self.client.post(reverse("learning:sign_to_text"), {"sequence": json.dumps(sequence)})
+        self.assertEqual(response.json(), {"label": "First", "match_percent": 100})
+        self.assertEqual(recognize_sign(sequence, target="First"), (None, 100))
 
 
 @override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"])
